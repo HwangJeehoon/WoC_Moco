@@ -30,6 +30,8 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
 %       mean_propulsive_force = P_gate / Tplus  (impulseScale은 약분됨)
 %   P_physical = impulseScale * int sum_foot max(F_foot, 0) dt (비교용)
 %   v_avg = (pelvis_tx(tf) - pelvis_tx(t0)) / (tf - t0)
+%   joint_distance = moco_WoC_jointDistance('measure', ...): profile.jointDistancePairs
+%       좌우 관절 중심의 수평면 거리 (labels, min, time_of_min, distance; 2D는 빈 값)
 %
 %   입력:
 %     modelPath     : 궤적을 푼 osim (AFO spline이 주입된 result_i/analy_result/*.osim)
@@ -171,6 +173,7 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     m.effort_rate = effortRate;                     % sum_c u_c^2, excluding AFO_r/AFO_l
     m.gate_impulse_rate = sum(F .* G, 2);           % sum_foot F g(F) [N]
     m.gate_time_rate = sum(G, 2);                   % sum_foot g(F)
+    m.joint_distance = moco_WoC_jointDistance('measure', model, statesTraj, profile);
 
     % Metabolic CoT: MocoFinalOutputGoal(divide_by_mass, divide_by_displacement)와
     % 같은 정규화 (모델 총질량, 같은 phase의 COM 변위). g나 duration으로 나누지 않는다.

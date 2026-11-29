@@ -16,6 +16,9 @@ function P = moco_WoC_modelProfile(modelRef)
 %     pelvisCoordinatePath : 전진 좌표 경로 (v_avg, 거리 bound, 주기성 제외)
 %     contactPaths.r/.l    : 발마다 먼저 합산하는 SmoothSphereHalfSpaceForce 절대 경로
 %     muscleOps            : ModelProcessor에 붙이는 ModelOperator 생성 함수 (cell, 순서대로)
+%     jointDistancePairs   : 좌우 관절 중심 거리 하한을 거는 frame 쌍 {이름, frame1, frame2}
+%                            (n x 3 cell, 2D는 비어 있음; 하한 값은 opts.mocoJointDistanceMin)
+%     jointDistanceProjectionNormal : 거리를 재는 평면의 법선 (ground 좌표)
 %     나머지 필드는 아래 정의 참고.
 %
 %   모델 이름(주입 모델의 _<iter> 접미사 제외)이 gait2354_afo_extraContact이면 'gait2354',
@@ -65,6 +68,9 @@ function P = twoDProfile()
         '        lumbarAct (CoordinateActuator, optimal force 1, control = N*m). No reserve actuators.'};
     P.coordinateBoundsDeg = {};                     % 2D bound는 moco_WoC_loop의 기존 코드
     P.translationBounds = {};
+    % 평면 모델이라 좌우 분절이 같은 평면에 겹쳐 그려지므로 관절 중심 거리 제약을 쓰지 않는다.
+    P.jointDistancePairs = cell(0, 3);
+    P.jointDistanceProjectionNormal = [0 1 0];
 end
 
 
@@ -132,4 +138,12 @@ function P = gait2354Profile()
     P.translationBounds = {     % [m]
         'pelvis_ty', [0.75, 1.25]
         'pelvis_tz', [-0.2, 0.2]};
+    % 좌우 관절 중심 거리 하한 (opts.mocoJointDistanceMin을 줄 때만, 이 순서로 하한 [m]).
+    % knee/ankle의 child frame offset이 0이므로 tibia/talus 원점이 무릎/발목 관절 중심이다.
+    % 거리는 수평면(ground x-z, 법선 +Y)에 투영해 잰다: 정강이는 거의 수직이라 3D 점 거리는
+    % 높이 차가 있을 때 한 정강이가 다른 정강이를 지나가는 것을 막지 못한다.
+    P.jointDistancePairs = {
+        'knee',  '/bodyset/tibia_r', '/bodyset/tibia_l'
+        'ankle', '/bodyset/talus_r', '/bodyset/talus_l'};
+    P.jointDistanceProjectionNormal = [0 1 0];
 end

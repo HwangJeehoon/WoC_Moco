@@ -12,6 +12,8 @@
 %   - effort E = 근육 excitation 54개 (AFO 제외, lumbar 토크 구동기 없음 -> lumbarControlBound 없음)
 %   - modeAsym (한 보행주기, 주기성: pelvis_tx 외 모든 상태)만 지원. modeSym (반주기 좌우 대칭)은
 %     3D 반사 부호를 검증하지 않아 막혀 있다. optMode는 modeOff만.
+%   - 좌우 무릎/발목 관절 중심의 수평면 거리 하한 (cfg.jointDistanceMin, MocoFrameDistanceConstraint
+%     path constraint, mesh 구간 중간점에서도 검사). summary에 KneeDistMin_m, AnkleDistMin_m 열.
 % initial guess: inputs/guess_init_gait2354_stateFixed_k3067776.sto (gen_guess_gait2354_stateFixed.m이
 %   gait2354_solution_full26.sto에서 만든 파일). full26은 다른 접촉 모델의 해이므로 새 모델에서
 %   동역학적으로 맞지 않는다 (toes sphere s5/s6이 push-off에서 바닥을 깊게 관통, AP impulse가 큼).
@@ -83,6 +85,9 @@ cfg.meshIntervals = 50;         % 한 보행주기 전체를 50구간으로 나�
 cfg.convergenceTolerance = 1e-4;
 cfg.constraintTolerance = 1e-4;
 cfg.maxIterations = 3000;
+% 좌우 관절 중심 수평면 거리 하한 [m]: [무릎 (tibia_r-tibia_l 원점), 발목 (talus_r-talus_l 원점)].
+% 다리가 서로 관통하지 않게 하는 충돌 하한이며 목표 보폭 폭이 아니다. []이면 제약 없음.
+cfg.jointDistanceMin = [0.10, 0.08];
 cfg.propulsionTol = 1e-2;       % propulsion 위반량 검증 허용오차 [N*s]
 if strcmp(cfg.propulsionMetric, 'meanForce'), cfg.propulsionTol = 0.1; end
 cfg.propulsionBoundTol = cfg.propulsionTol;
@@ -115,6 +120,9 @@ fprintf(['\n공통 initial guess (%s): effort E = %.6g, metabolic CoT = %.6g J/k
     stateFixedGuess, guessMetrics.E_simpson, guessMetrics.CoT_simpson, guessMetrics.P_gate_simpson, ...
     guessMetrics.mass_kg, guessMetrics.com_displacement, guessMetrics.com_displacement / guessMetrics.duration, ...
     guessMetrics.basal_rate_W);
+fprintf('  guess 관절 중심 최소 수평 거리: %s (하한 %s m)\n', strjoin(cellfun(@(n, d) sprintf('%s %.4f m', n, d), ...
+    guessMetrics.joint_distance.labels, num2cell(guessMetrics.joint_distance.min), 'UniformOutput', false), ', '), ...
+    mat2str(cfg.jointDistanceMin));
 if isSpeedFixed
     if isempty(targetList)
         error('run_stateFixed_gait2354:NoSpeedTarget', 'v0_list에 평균속도 target [m/s]을 입력하세요.');

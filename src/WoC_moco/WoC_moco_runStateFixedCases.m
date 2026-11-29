@@ -45,6 +45,9 @@ function summary = WoC_moco_runStateFixedCases(cfg)
 %     speedWeight        : 평균속도 cost weight 크기 w_v (없으면 1)
 %     lumbarControlBound : lumbarAct control 범위 [lower, upper] [N*m]
 %                          (없거나 비어 있으면 모델의 control 범위)
+%     jointDistanceMin   : 좌우 관절 중심 수평면 거리 하한 [m], profile.jointDistancePairs 순서
+%                          (gait2354: [knee, ankle]; 없거나 비어 있으면 제약 없음). 쌍이 있는
+%                          profile은 summary에 <Joint>DistMin_m 열 (실제 최소 거리)을 남긴다.
 %     targetSource       : target 출처 설명 (CSV에 기록)
 %     gateSigma, gateThreshold : propulsion gate sigma, F0 [N]
 %     model, optMode, gaitMode, guessSto ('' 이면 WoC_moco_main 기본 guess,
@@ -98,6 +101,9 @@ function summary = WoC_moco_runStateFixedCases(cfg)
             isempty(cfg.profile.lumbarControlPaths)
         error('%s profile에는 lumbar 토크 구동기가 없어 cfg.lumbarControlBound를 쓸 수 없습니다.', cfg.profile.name);
     end
+    % 좌우 관절 중심 거리 하한 (profile 쌍 순서 [m], 없거나 비어 있으면 제약 없음)
+    if ~isfield(cfg, 'jointDistanceMin'), cfg.jointDistanceMin = []; end
+    cfg.jointDistanceMin = moco_WoC_jointDistance('check', cfg.profile, cfg.jointDistanceMin);
     % propulsion 제약 입력 검사와 case 목록 (equality: J_targets, range: J_bounds의 행)
     cfg.propCases = WoC_moco_propulsionCases(cfg);
     cfg.propulsionConstraintMode = cfg.propCases(1).mode;
@@ -185,6 +191,9 @@ function summary = WoC_moco_runStateFixedCases(cfg)
             else
                 opts.mocoEnergyTarget = cfg.E0;
                 opts.mocoSpeedWeight = cfg.speedWeight;
+            end
+            if ~isempty(cfg.jointDistanceMin)
+                opts.mocoJointDistanceMin = cfg.jointDistanceMin;
             end
             if isfield(cfg, 'lumbarControlBound')
                 opts.mocoLumbarControlBound = cfg.lumbarControlBound;
@@ -401,6 +410,10 @@ function row = emptyRow(cfg, resultDir, caseName, k, impulseScale, boundScale)
         'DistBound_m', string(mat2str(cfg.distBound * boundScale)), ...
         'EnergyTol', cfg.energyTol, 'PropulsionTol', cfg.propulsionTol, ...
         'ResultDir', string(resultDir), 'RunMessage', "", 'SummaryError', "");
+    % 좌우 관절 중심 최소 거리 (profile에 쌍이 있을 때만 열이 생긴다; 2D는 없음)
+    for q = 1:size(cfg.profile.jointDistancePairs, 1)
+        row.(jointDistanceColumn(cfg.profile.jointDistancePairs{q, 1})) = NaN;
+    end
 end
 
 
@@ -586,6 +599,9 @@ function row = summarizeCase(cfg, resultDir, caseName, k, isSym, impulseScale, .
     row.StrideTime_s = m.duration * impulseScale;
     row.P_gate_trapz = m.P_gate_trapz;
     row.Tplus_trapz_s = m.Tplus_trapz;
+    for q = 1:numel(m.joint_distance.labels)
+        row.(jointDistanceColumn(m.joint_distance.labels{q})) = m.joint_distance.min(q);
+    end
 
     % Moco가 제약한 값: 적분 상태의 최종값 (상태는 t0에서 0). CoT는 반주기
     % 에너지 / (총질량 * 반주기 COM 변위)이며 impulseScale을 곱하지 않는다.
@@ -1067,7 +1083,26 @@ function writeDefinitions(path, cfg, impulseScale, boundScale)
         verdictLine
         '         a case that did not converge is not reported as infeasible.'
         }];
+    pairs = cfg.profile.jointDistancePairs;
+    if ~isempty(pairs)
+        lines = [lines; {
+            sprintf('joint center distance constraint (cfg.jointDistanceMin): %s', ...
+                moco_WoC_jointDistance('text', cfg.profile, cfg.jointDistanceMin))
+            sprintf(['    %s: minimum over the saved grid of the planar distance between the right and ', ...
+                'left joint centers'], strjoin(cellfun(@jointDistanceColumn, pairs(:, 1)', ...
+                'UniformOutput', false), ', '))
+            sprintf('    (%s; reported with or without the constraint; each run''s value is in joint_distance_constraint of *_parameters.csv)', ...
+                strjoin(cellfun(@(a, b, c) sprintf('%s = %s-%s', a, b, c), pairs(:, 1)', ...
+                regexprep(pairs(:, 2)', '^.*/', ''), regexprep(pairs(:, 3)', '^.*/', ''), ...
+                'UniformOutput', false), ', '))}];
+    end
     fprintf(fid, '%s\n', lines{:});
+end
+
+
+function name = jointDistanceColumn(label)
+% summary 열 이름: 'knee' -> 'KneeDistMin_m'
+    name = [upper(label(1)) label(2:end) 'DistMin_m'];
 end
 
 

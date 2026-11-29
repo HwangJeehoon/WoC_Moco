@@ -63,6 +63,10 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
 %       .mocoMaxIterations        : IPOPT 최대 반복 수 (default = 1000)
 %       .gaitMode        : 'modeSym'  - 반 걸음 풀고 좌우 대칭 복사 (default)
 %                          'modeAsym' - 한 걸음 전체를 풀고 주기성만 강제
+%       .mocoJointDistanceMin : profile.jointDistancePairs 순서의 좌우 관절 중심 거리 하한 [m]
+%                          (gait2354: [knee, ankle]; 거리는 수평면 투영). 비어 있으면 제약 없음
+%                          (default). 주면 MocoFrameDistanceConstraint 'joint_center_distance'를
+%                          추가하고 path constraint를 mesh 구간 중간점에서도 검사한다.
 %       .mocoSkipSolve   : true면 문제와 guess를 만들고 내부 검사까지만 한 뒤 solve하지 않고
 %                          moco_WoC_Solution = [] 를 반환한다 (설정 점검·테스트용, default false)
 %
@@ -72,7 +76,8 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
 %                         min/maxSpeedStateFixed에서는 propulsion (정규화한 J 제약),
 %                         propulsionChecks (실제 MocoProblemRep에서 읽은 cost/bound),
 %                         2D가 아닌 profile에서는 bounds (적용한 좌표 bound)와
-%                         guessBounds (bound 밖의 guess 상태)
+%                         guessBounds (bound 밖의 guess 상태),
+%                         mocoJointDistanceMin을 주면 jointDistance (제약 설정과 guess 거리)
 
     import org.opensim.modeling.*
 
@@ -558,6 +563,12 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
             problem.setControlInfo('/lumbarAct', lumbarControlBound);
         end
     end
+
+    % 3-2. 좌우 관절 중심 거리 하한 (opts.mocoJointDistanceMin을 줄 때만, profile 쌍 순서)
+    jointDistanceMin = moco_WoC_jointDistance('check', profile, getOpt(opts, 'mocoJointDistanceMin', []));
+    if ~isempty(jointDistanceMin)
+        setup.jointDistance = addJointDistanceConstraint(problem, model, profile, jointDistanceMin);
+    end
     %--------------------------------------------------------------
     % 4. Solver 설정
     %--------------------------------------------------------------
@@ -568,6 +579,11 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     solver.set_optim_convergence_tolerance(getOpt(opts, 'mocoConvergenceTolerance', 1e-3));
     solver.set_optim_constraint_tolerance(getOpt(opts, 'mocoConstraintTolerance', 1e-3));
     solver.set_optim_max_iterations(getOpt(opts, 'mocoMaxIterations', 1000));
+    if ~isempty(jointDistanceMin)
+        % path constraint는 기본적으로 mesh 점에서만 검사한다. 스윙 다리는 한 구간에 수 cm
+        % 움직이므로 Hermite-Simpson 구간 중간점에서도 검사한다.
+        solver.set_enforce_path_constraint_mesh_interior_points(true);
+    end
 
     guessTraj = MocoTrajectory(guessStoPath);
     meanForceSpec = [];
@@ -591,6 +607,9 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     end
     if ~strcmp(profile.name, '2D')
         setup.guessBounds = reportGuessBounds(problem, guessTraj);
+    end
+    if ~isempty(jointDistanceMin)
+        setup.jointDistance.guess = reportGuessJointDistance(model, guessTraj, profile, jointDistanceMin);
     end
     setup.profile = profile;
     setup.study = study;
@@ -1431,6 +1450,53 @@ function out = reportGuessBounds(problem, guessTraj)
     fprintf('Guess vs bounds: %d state bound(s) violated%s\n', size(out, 1), ...
         strjoin(cellfun(@(n, w, g) sprintf('\n  %s (%s) by %.4g', n, w, g), out(:, 1), out(:, 2), ...
         out(:, 3), 'UniformOutput', false), ''));
+end
+
+
+function info = addJointDistanceConstraint(problem, model, profile, mins)
+% Path constraint: distance between the origins of each profile.jointDistancePairs
+% frame pair, projected on the plane normal to profile.jointDistanceProjectionNormal
+% (gait2354: horizontal plane), is at least mins(k). The upper bound is not used.
+    import org.opensim.modeling.*
+    maxDistance = 5;   % [m] MocoFrameDistanceConstraintPair requires one; never active
+    pairs = profile.jointDistancePairs;
+    constraint = MocoFrameDistanceConstraint();
+    constraint.setName('joint_center_distance');
+    for k = 1:size(pairs, 1)
+        for j = 2:3
+            if isempty(Frame.safeDownCast(model.getComponent(pairs{k, j})))
+                error('moco_WoC_loop: 관절 중심 거리 제약의 %s 는 모델 frame이 아닙니다.', pairs{k, j});
+            end
+        end
+        constraint.addFramePair(MocoFrameDistanceConstraintPair(pairs{k, 2}, pairs{k, 3}, ...
+            mins(k), maxDistance));
+    end
+    normal = profile.jointDistanceProjectionNormal;
+    constraint.setProjection('plane');
+    constraint.setProjectionVector(Vec3(normal(1), normal(2), normal(3)));
+    problem.addPathConstraint(constraint);
+    info = struct('name', 'joint_center_distance', 'labels', {pairs(:, 1)'}, ...
+        'frames', {pairs(:, 2:3)}, 'min', mins, 'max', maxDistance, 'projection', 'plane', ...
+        'projectionNormal', normal, 'text', moco_WoC_jointDistance('text', profile, mins));
+    fprintf('Joint center distance constraint: %s\n', info.text);
+end
+
+
+function d = reportGuessJointDistance(model, guessTraj, profile, mins)
+% Planar joint center distances of the guess. A guess below a lower bound is
+% reported (IPOPT starts from an infeasible point), not an error.
+    import org.opensim.modeling.*
+    statesTraj = StatesTrajectory.createFromStatesTable(model, guessTraj.exportToStatesTable(), ...
+        true, true);
+    d = moco_WoC_jointDistance('measure', model, statesTraj, profile);
+    for k = 1:numel(d.labels)
+        note = '';
+        if d.min(k) < mins(k)
+            note = ' -> guess violates the lower bound';
+        end
+        fprintf('  guess %s distance: min %.4f m at t = %.4f s (lower bound %.4g m)%s\n', ...
+            d.labels{k}, d.min(k), d.time_of_min(k), mins(k), note);
+    end
 end
 
 

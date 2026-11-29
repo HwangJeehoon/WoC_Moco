@@ -67,6 +67,8 @@ function WoC_moco_main(model, iter, optMode, result_name, opts, optResume)
 %     .mocoEnergyTarget : E0 ('minSpeedStateFixed' 필수, 단위는 mocoEnergyMetric)
 %     .mocoEffortTarget : mocoEnergyTarget의 이전 이름 (effort 지표에서만 허용)
 %     .mocoLumbarControlBound : lumbarAct control 범위 [lower, upper] [N*m]
+%     .mocoJointDistanceMin : 좌우 관절 중심 수평면 거리 하한 [m], moco_WoC_modelProfile의
+%                             jointDistancePairs 순서 (gait2354: [knee, ankle]). 비어 있으면 제약 없음.
 %                         (없거나 비어 있으면 모델의 control 범위를 그대로 쓴다)
 %     .mocoPropulsionTarget : J [N*s] ('minSpeedStateFixed' 필수). 한 보행주기 동안
 %                         양발 gated propulsive impulse의 합 (meanPropPerVel의 Iplus)
@@ -356,6 +358,9 @@ if ~isempty(mocoLumbarControlBound) && (~isnumeric(mocoLumbarControlBound) || ..
         mocoLumbarControlBound(1) >= mocoLumbarControlBound(2))
     error('opts.mocoLumbarControlBound 는 비어 있거나 [lower, upper] (lower < upper, N*m) 여야 합니다.');
 end
+% 좌우 관절 중심 거리 하한 (profile.jointDistancePairs 순서 [m], 비어 있으면 제약 없음).
+% profile에 쌍이 없으면 (2D) 결과 폴더를 만들기 전에 에러.
+mocoJointDistanceMin = moco_WoC_jointDistance('check', profile, getOpt(opts, 'mocoJointDistanceMin', []));
 
 if ~isfield(opts, 'mocoEffort') || isempty(opts.mocoEffort)
     mocoEffort = 1;
@@ -560,6 +565,9 @@ elseif isStateFixed
         fprintf('  mocoEnergyTarget E0: %.6g (effort metric before weight)\n', mocoEnergyTarget);
     end
 end
+if ~isempty(mocoJointDistanceMin)
+    fprintf('  joint center distance: %s\n', moco_WoC_jointDistance('text', profile, mocoJointDistanceMin));
+end
 if usesIntegrator
     if ~isempty(mocoLumbarControlBound)
         fprintf('  lumbarAct control bound: %s N*m\n', mat2str(mocoLumbarControlBound));
@@ -650,6 +658,10 @@ MocoOpts.mocoMeshIntervals = mocoMeshIntervals;
 MocoOpts.mocoConvergenceTolerance = mocoConvergenceTolerance;
 MocoOpts.mocoConstraintTolerance  = mocoConstraintTolerance;
 MocoOpts.mocoMaxIterations = mocoMaxIterations;
+if ~isempty(mocoJointDistanceMin)
+    % 쓸 때만 넣는다 (2D의 parameters.csv는 이전과 같다)
+    MocoOpts.mocoJointDistanceMin = mocoJointDistanceMin;
+end
 
 % result_i/moco_result/*_parameters.csv 로 기록할 parameter
 % (iteration별 항목은 메인 루프에서 추가한다).
@@ -677,6 +689,10 @@ runParams = [runParams; ...
      'contact_forces_r', strjoin(profile.contactPaths.r, ' '); ...
      'contact_forces_l', strjoin(profile.contactPaths.l, ' '); ...
      'muscle_model_ops', profile.muscleOpsText}];
+if ~isempty(mocoJointDistanceMin)
+    runParams(end+1, :) = {'joint_distance_constraint', ...
+        moco_WoC_jointDistance('text', profile, mocoJointDistanceMin)};
+end
 if usesIntegrator
     % E0가 고정한(stateFixed) 또는 최소화한(speedFixed) 에너지 지표. 이 항목이 없는 이전 결과는
     % effort 지표로 읽는다.
