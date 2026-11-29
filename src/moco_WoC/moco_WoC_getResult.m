@@ -73,16 +73,21 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
 
     %----------------------------------------------------------
     % 2. GRF 추출 및 저장 (항상 full stride 기준)
+    %    최적화와 같은 근육 변환(moco_WoC_modelProcessor)과 같은 발별 접촉력 목록
+    %    (moco_WoC_modelProfile: 2D heel/front, gait2354 s1-s6)을 쓴다.
     %----------------------------------------------------------
-    model = Model(modelPath);
+    [~, model, profile] = moco_WoC_modelProcessor(modelPath);
     model.initSystem();
 
+    % createExternalLoadsTableForGait는 접촉력 경로에 이름이 포함되는지로 고르므로,
+    % 이름마다 모델 접촉력이 정확히 하나 맞고 한 접촉력이 두 이름에 맞지 않는지 확인한다.
+    names_r = regexprep(profile.contactPaths.r, '^/', '');
+    names_l = regexprep(profile.contactPaths.l, '^/', '');
+    checkContactNameMatches(model, [names_r, names_l]);
     contact_r = StdVectorString();
     contact_l = StdVectorString();
-    contact_r.add('contactHeel_r');
-    contact_r.add('contactFront_r');
-    contact_l.add('contactHeel_l');
-    contact_l.add('contactFront_l');
+    for k = 1:numel(names_r), contact_r.add(names_r{k}); end
+    for k = 1:numel(names_l), contact_l.add(names_l{k}); end
 
     % minSpeedStateFixed 적분 상태처럼 modelPath 모델에 없는 상태 열은 무시한다
     % (MocoTrajectory 버전은 추가 열이 있으면 예외). 누락 열은 허용하지 않는다.
@@ -144,6 +149,29 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
     fclose(fid);
 
     fprintf('moco_WoC_getResult: metabolic 저장 완료 → %s\n', metOutPath);
+end
+
+
+function checkContactNameMatches(model, names)
+% 각 이름이 모델 SmoothSphereHalfSpaceForce 경로 하나에만 포함되고, 각 경로가 이름 하나에만
+% 맞아야 한다 (부분 문자열 중복 매칭으로 접촉력을 두 번 더하거나 빠뜨리지 않게).
+    import org.opensim.modeling.*
+    paths = {};
+    list = model.getComponentsList();
+    it = list.begin();
+    while ~it.equals(list.end())
+        if strcmp(char(it.deref().getConcreteClassName()), 'SmoothSphereHalfSpaceForce')
+            paths{end+1} = char(it.deref().getAbsolutePathString()); %#ok<AGROW>
+        end
+        it.next();
+    end
+    hits = false(numel(names), numel(paths));
+    for i = 1:numel(names)
+        hits(i, :) = contains(paths, names{i});
+    end
+    if any(sum(hits, 2) ~= 1) || any(sum(hits, 1) > 1)
+        error('moco_WoC_getResult: 접촉력 이름 %s 가 모델 접촉력 경로와 1:1로 맞지 않습니다.', strjoin(names, ', '));
+    end
 end
 
 

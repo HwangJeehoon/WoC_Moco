@@ -5,6 +5,12 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
 %   moco_WoC gait prediction 문제를 세팅하고 solve한 뒤
 %   MocoTrajectory를 반환하는 함수.
 %
+%   모델별 설정은 moco_WoC_modelProfile(modelPath)에서 읽는다.
+%     '2D'       : 기존 동작 (groundPelvis, heel/front 접촉력, lumbarAct, 2D bound)
+%     'gait2354' : modeAsym만. ground_pelvis, 발당 접촉력 6개, Thelen -> DeGrooteFregly2016
+%                  ModelProcessor 변환 (moco_WoC_modelProcessor), 3D 좌표 bound, lumbar 토크
+%                  구동기 없음 (mocoLumbarControlBound, weighted propulsion goal은 error).
+%
 %   입력:
 %     controlInitStoPath : AFO reference control .sto 경로
 %     guessStoPath       : initial guess trajectory .sto 경로
@@ -62,9 +68,11 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
 %
 %   출력:
 %     moco_WoC_Solution : solve 결과 MocoSolution (mocoSkipSolve면 [])
-%     setup             : (선택) 점검용 struct. study, problem, solver, guess, model,
+%     setup             : (선택) 점검용 struct. study, problem, solver, guess, model, profile,
 %                         min/maxSpeedStateFixed에서는 propulsion (정규화한 J 제약),
-%                         propulsionChecks (실제 MocoProblemRep에서 읽은 cost/bound)
+%                         propulsionChecks (실제 MocoProblemRep에서 읽은 cost/bound),
+%                         2D가 아닌 profile에서는 bounds (적용한 좌표 bound)와
+%                         guessBounds (bound 밖의 guess 상태)
 
     import org.opensim.modeling.*
 
@@ -121,6 +129,23 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
         propSpec = propulsionSpec(opts, propulsionMetric);
     end
     setup = struct();
+
+    % 모델별 좌표 경로, 접촉력 목록, 근육 변환, bound (2D profile은 기존 값 그대로)
+    profile = moco_WoC_modelProfile(modelPath);
+    pelvisTxValue = [profile.pelvisCoordinatePath '/value'];
+    if any(strcmpi(gaitMode, {'modeSym', 'modeAsym'})) && ~any(strcmpi(gaitMode, profile.supportedGaitModes))
+        error('moco_WoC_loop: %s profile은 gaitMode %s 를 지원하지 않습니다 (지원: %s).', ...
+            profile.name, gaitMode, strjoin(profile.supportedGaitModes, ', '));
+    end
+    if ~isempty(getOpt(opts, 'mocoLumbarControlBound', [])) && isempty(profile.lumbarControlPaths)
+        error('moco_WoC_loop: %s profile에는 lumbar 토크 구동기가 없어 mocoLumbarControlBound를 쓸 수 없습니다.', ...
+            profile.name);
+    end
+    if weight_propulsion > 0 && ~strcmp(profile.name, '2D')
+        % MocoOutputExtremumGoal은 output을 두 개까지만 더하므로 발당 접촉력이 2개인 2D만 된다.
+        error(['moco_WoC_loop: weighted propulsion goal (heel/front 접촉력 2개)은 2D profile 전용입니다 ', ...
+               '(%s: 발당 접촉력 %d개).'], profile.name, numel(profile.contactPaths.r));
+    end
 
     %--------------------------------------------------------------
     % 1. MocoStudy 및 문제 정의
@@ -243,7 +268,9 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     injectedOsimPath = fullfile(resultsDir, sprintf('%s_%d.osim', modelName, i));
     xmlwrite(injectedOsimPath, doc);
 
-    modelProcessor = ModelProcessor(injectedOsimPath);
+    % 근육 모델 변환 (gait2354: Thelen -> DeGrooteFregly2016, 2D: 변환 없음)은 결과 분석과 같은
+    % moco_WoC_modelProcessor로 만든다. 주입 osim 파일은 변환 전 모델 그대로 저장된다.
+    modelProcessor = moco_WoC_modelProcessor(injectedOsimPath, profile);
     problem.setModelProcessor(modelProcessor);
     model = modelProcessor.process();
     if useIntegrator
@@ -256,10 +283,11 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
             metabolicRatePath = metabolicsInfo.outputPath;
         end
         addEffortPropulsionIntegrator(model, integratorPath, ...
-            gateSigma, gateThreshold, impulseScale, useMeanForce, metabolicRatePath);
+            gateSigma, gateThreshold, impulseScale, useMeanForce, metabolicRatePath, profile);
         problem.setModelProcessor(ModelProcessor(model));
     end
     modelState = model.initSystem();
+    checkProfileOnModel(model, profile, integratorPath);
     if useCoT
         checkMetabolicEnergyRate(model, modelState, integratorPath, metabolicsInfo);
     end
@@ -325,7 +353,7 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
         for i = 0:numStates-1
             currentStateName = char(stateNames.get(i));
             sName = string(currentStateName);
-            if contains(sName, 'pelvis_tx/value')
+            if strcmp(sName, pelvisTxValue)
                 continue;
             end
             % 적분 상태는 0에서 시작해 증가하므로 주기성을 걸지 않는다.
@@ -335,7 +363,10 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
             periodicGoal.addStatePair(MocoPeriodicityGoalPair(currentStateName));
         end
 
-        periodicGoal.addControlPair(MocoPeriodicityGoalPair('/lumbarAct'));
+        % 상태가 없는 control (2D: lumbarAct, gait2354: 없음 - 모든 control이 근육)
+        for k = 1:numel(profile.periodicControlPaths)
+            periodicGoal.addControlPair(MocoPeriodicityGoalPair(profile.periodicControlPaths{k}));
+        end
 
     else
         error('moco_WoC_loop: 알 수 없는 gaitMode = ''%s''. modeSym 또는 modeAsym 이어야 합니다.', gaitMode);
@@ -422,7 +453,7 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
             speedWeight = -speedWeight;
         end
         addStateFixedGoals(problem, integratorPath, energyMetric, energyTarget, ...
-            propSpec, speedWeight, useMeanForce);
+            propSpec, speedWeight, useMeanForce, [], profile.pelvisCoordinatePath);
         energyText = sprintf('E0=%.6g (effort)', energyTarget);
         if useCoT, energyText = sprintf('E0=%.6g J/kg/m (metabolic CoT)', energyTarget); end
         if useMeanForce
@@ -489,37 +520,43 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     if strcmpi(gaitMode, 'modeSym')
         % 반 걸음 bounds
         problem.setTimeBounds(0, mocoTimeBound);
-        problem.setStateInfo('/jointset/groundPelvis/pelvis_tx/value', [0, 10], 0.0, mocoDistBound);
+        problem.setStateInfo(pelvisTxValue, [0, 10], 0.0, mocoDistBound);
 
     elseif strcmpi(gaitMode, 'modeAsym')
         % 한 걸음 bounds (modeSym 대비 시간 및 이동 거리 ~2배)
         problem.setTimeBounds(0, mocoTimeBound*2);
-        problem.setStateInfo('/jointset/groundPelvis/pelvis_tx/value', [0, 20], 0.0, mocoDistBound*2);
+        problem.setStateInfo(pelvisTxValue, [0, 20], 0.0, mocoDistBound*2);
     end
 
-    % 나머지 bounds (공통)
-    % problem.setStateInfo('/jointset/groundPelvis/pelvis_tilt/value', [-20*pi/180, -10*pi/180]);
-    % problem.setStateInfo('/jointset/groundPelvis/pelvis_ty/value',   [0.75, 1.25]);
-    % problem.setStateInfo('/jointset/hip_l/hip_flexion_l/value',      [-10*pi/180, 60*pi/180]);
-    % problem.setStateInfo('/jointset/hip_r/hip_flexion_r/value',      [-10*pi/180, 60*pi/180]);
-    % problem.setStateInfo('/jointset/knee_l/knee_angle_l/value',      [-50*pi/180, 0]);
-    % problem.setStateInfo('/jointset/knee_r/knee_angle_r/value',      [-50*pi/180, 0]);
-    % problem.setStateInfo('/jointset/ankle_l/ankle_angle_l/value',    [-15*pi/180, 25*pi/180]);
-    % problem.setStateInfo('/jointset/ankle_r/ankle_angle_r/value',    [-15*pi/180, 25*pi/180]);
-    % problem.setStateInfo('/jointset/lumbar/lumbar/value',            [0, 20*pi/180]);
+    if ~strcmp(profile.name, '2D')
+        % 실제 모델 좌표의 bound (moco_WoC_modelProfile). 근육 activation/excitation은
+        % 모델 control 범위, AFO는 PrescribedController가 정하므로 optimization 변수가 아니다.
+        setup.bounds = applyProfileBounds(problem, model, profile);
+    else
+        % 나머지 bounds (2D)
+        % problem.setStateInfo('/jointset/groundPelvis/pelvis_tilt/value', [-20*pi/180, -10*pi/180]);
+        % problem.setStateInfo('/jointset/groundPelvis/pelvis_ty/value',   [0.75, 1.25]);
+        % problem.setStateInfo('/jointset/hip_l/hip_flexion_l/value',      [-10*pi/180, 60*pi/180]);
+        % problem.setStateInfo('/jointset/hip_r/hip_flexion_r/value',      [-10*pi/180, 60*pi/180]);
+        % problem.setStateInfo('/jointset/knee_l/knee_angle_l/value',      [-50*pi/180, 0]);
+        % problem.setStateInfo('/jointset/knee_r/knee_angle_r/value',      [-50*pi/180, 0]);
+        % problem.setStateInfo('/jointset/ankle_l/ankle_angle_l/value',    [-15*pi/180, 25*pi/180]);
+        % problem.setStateInfo('/jointset/ankle_r/ankle_angle_r/value',    [-15*pi/180, 25*pi/180]);
+        % problem.setStateInfo('/jointset/lumbar/lumbar/value',            [0, 20*pi/180]);
 
-    problem.setStateInfo('/jointset/groundPelvis/pelvis_tilt/value', [-20*pi/180, 10*pi/180]);
-    problem.setStateInfo('/jointset/groundPelvis/pelvis_ty/value',   [0.75, 1.25]);
-    problem.setStateInfo('/jointset/hip_l/hip_flexion_l/value',      [-35*pi/180, 75*pi/180]);
-    problem.setStateInfo('/jointset/hip_r/hip_flexion_r/value',      [-35*pi/180, 75*pi/180]);
-    problem.setStateInfo('/jointset/knee_l/knee_angle_l/value',      [-90*pi/180, 10*pi/180]);
-    problem.setStateInfo('/jointset/knee_r/knee_angle_r/value',      [-90*pi/180, 10*pi/180]);
-    problem.setStateInfo('/jointset/ankle_l/ankle_angle_l/value',    [-40*pi/180, 30*pi/180]);
-    problem.setStateInfo('/jointset/ankle_r/ankle_angle_r/value',    [-40*pi/180, 30*pi/180]);
-    problem.setStateInfo('/jointset/lumbar/lumbar/value',            [-20*pi/180, 20*pi/180]);
-    lumbarControlBound = getOpt(opts, 'mocoLumbarControlBound', []);
-    if ~isempty(lumbarControlBound)
-        problem.setControlInfo('/lumbarAct', lumbarControlBound);
+        problem.setStateInfo('/jointset/groundPelvis/pelvis_tilt/value', [-20*pi/180, 10*pi/180]);
+        problem.setStateInfo('/jointset/groundPelvis/pelvis_ty/value',   [0.75, 1.25]);
+        problem.setStateInfo('/jointset/hip_l/hip_flexion_l/value',      [-35*pi/180, 75*pi/180]);
+        problem.setStateInfo('/jointset/hip_r/hip_flexion_r/value',      [-35*pi/180, 75*pi/180]);
+        problem.setStateInfo('/jointset/knee_l/knee_angle_l/value',      [-90*pi/180, 10*pi/180]);
+        problem.setStateInfo('/jointset/knee_r/knee_angle_r/value',      [-90*pi/180, 10*pi/180]);
+        problem.setStateInfo('/jointset/ankle_l/ankle_angle_l/value',    [-40*pi/180, 30*pi/180]);
+        problem.setStateInfo('/jointset/ankle_r/ankle_angle_r/value',    [-40*pi/180, 30*pi/180]);
+        problem.setStateInfo('/jointset/lumbar/lumbar/value',            [-20*pi/180, 20*pi/180]);
+        lumbarControlBound = getOpt(opts, 'mocoLumbarControlBound', []);
+        if ~isempty(lumbarControlBound)
+            problem.setControlInfo('/lumbarAct', lumbarControlBound);
+        end
     end
     %--------------------------------------------------------------
     % 4. Solver 설정
@@ -552,6 +589,10 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
         checkConstraintOutputsOnGuess(study, problem, model, guessTraj, integratorPath, ...
             energyMetric, useMeanForce, impulseScale, guessMetrics, metabolicRatePath);
     end
+    if ~strcmp(profile.name, '2D')
+        setup.guessBounds = reportGuessBounds(problem, guessTraj);
+    end
+    setup.profile = profile;
     setup.study = study;
     setup.problem = problem;
     setup.solver = solver;
@@ -588,10 +629,12 @@ end
 
 
 function addEffortPropulsionIntegrator(model, componentPath, gateSigma, ...
-        gateThreshold, impulseScale, includeMeanForce, metabolicRatePath)
+        gateThreshold, impulseScale, includeMeanForce, metabolicRatePath, profile)
 % Add the plugin component that integrates the effort rate and the gated
-% propulsive impulse rate of each foot (sum of its heel/front sphere_force
-% x-components, as in addPropulsionGoal and MeanPropulsiveForce), plus the
+% propulsive impulse rate of each foot (sum of the sphere_force x-components
+% of all the foot's contact forces in profile.contactPaths, e.g. heel/front
+% in 2D or the six spheres of gait2354, then gated per foot as in
+% MeanPropulsiveForce), plus the
 % mean propulsive force states when includeMeanForce is true and the
 % metabolic energy state (input connected to metabolicRatePath, e.g.
 % /metabolics|total_metabolic_rate) when metabolicRatePath is not empty.
@@ -612,11 +655,13 @@ function addEffortPropulsionIntegrator(model, componentPath, gateSigma, ...
     if ~isempty(metabolicRatePath)
         component.updInput('metabolic_rate').setConnecteePath(metabolicRatePath);
     end
-    sides = {'r', 'right_contact_forces'; 'l', 'left_contact_forces'};
+    sides = {profile.contactPaths.r, 'right_contact_forces'; ...
+             profile.contactPaths.l, 'left_contact_forces'};
     for k = 1:size(sides, 1)
         input = component.updInput(sides{k, 2});
-        input.appendConnecteePath(['/contactHeel_' sides{k, 1} '|sphere_force']);
-        input.appendConnecteePath(['/contactFront_' sides{k, 1} '|sphere_force']);
+        for c = 1:numel(sides{k, 1})
+            input.appendConnecteePath([sides{k, 1}{c} '|sphere_force']);
+        end
     end
     model.addComponent(component);
     model.finalizeConnections();
@@ -624,7 +669,7 @@ end
 
 
 function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, ...
-        propSpec, speedWeight, useMeanForce, speedTarget)
+        propSpec, speedWeight, useMeanForce, speedTarget, coordinatePath)
 % Add the v_avg cost (weight speedWeight, negative to maximize), the energy
 % endpoint equality constraint (E = effort or metabolic CoT, energyMetric)
 % and the propulsion constraint of propSpec (propulsionSpec):
@@ -655,7 +700,7 @@ function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, 
             OpenSimObject.newInstanceOfType('MocoCoordinateAverageSpeedGoal'));
         speedGoal.setName('average_speed');
         speedGoal.setWeight(speedWeight);
-        PropertyHelper.setValueString('/jointset/groundPelvis/pelvis_tx', ...
+        PropertyHelper.setValueString(coordinatePath, ...
             speedGoal.updPropertyByName('coordinate_path'));
         problem.addGoal(speedGoal);
         energyGoal = MocoFinalOutputGoal(energyConstraintName(energyMetric));
@@ -860,21 +905,39 @@ function [guessTraj, m] = matchIntegratorGuess(guessTraj, model, problem, ...
                      m.com_displacement, m.CoT_trapz, m.CoT_simpson);
         end
 
-        % Moco 4.5 maps guess states to the problem by position. The guess
-        % columns are in system order and the component's states come last,
-        % so append them in their system order.
+        % Moco 4.5 maps guess states to the problem by position, so the
+        % guess columns must be the model's states in system order. In 2D the
+        % component's states come last and are appended. When they come
+        % earlier (gait2354: the component follows the root contact forces,
+        % before the ForceSet muscle activations), the guess columns after
+        % the first integral state are taken off and appended again together
+        % with the integral states in system order.
         systemOrder = opensimSimulation.createStateVariableNamesInSystemOrder(model);
         systemNames = cell(systemOrder.size(), 1);
         for k = 0:systemOrder.size()-1
             systemNames{k+1} = char(systemOrder.get(k));
         end
-        [position, order] = sort(cellfun(@(p) find(strcmp(systemNames, p)), statePaths));
-        if ~isequal(position, numel(systemNames) - (numel(statePaths)-1:-1:0))
-            error('moco_WoC_loop: 적분 상태가 system order의 마지막 %d개 상태가 아닙니다.', ...
-                numel(statePaths));
+        checkGuessOrder(statesTable, guessTraj, model, systemNames, componentPath, guessPath);
+        position = cellfun(@(p) find(strcmp(systemNames, p)), statePaths);
+        tail = systemNames(min(position):end);
+        guessTail = tail(~ismember(tail, statePaths));
+        tailValues = cell(numel(guessTail), 1);
+        for k = 1:numel(guessTail)
+            tailValues{k} = columnValues(statesTable, guessTail{k});
+            statesTable.removeColumn(guessTail{k});
         end
-        for k = order
-            statesTable.appendColumn(statePaths{k}, Vector.createFromMat(values(:, k)));
+        for k = 1:numel(tail)
+            j = find(strcmp(statePaths, tail{k}));
+            if isempty(j)
+                v = tailValues{strcmp(guessTail, tail{k})};
+            else
+                v = values(:, j);
+            end
+            statesTable.appendColumn(tail{k}, Vector.createFromMat(v));
+        end
+        labels = statesTable.getColumnLabels();
+        if ~isequal(arrayfun(@(k) char(labels.get(k)), (0:labels.size()-1)', 'UniformOutput', false), systemNames)
+            error('moco_WoC_loop: guess 상태 열을 system order로 맞추지 못했습니다.');
         end
     end
     guessTraj = MocoTrajectory.createFromStatesControlsTables( ...
@@ -1178,6 +1241,196 @@ function checkConstraintOutputsOnGuess(study, problem, model, guessTraj, compone
             error('moco_WoC_loop: Moco 모델의 대사율이 독립 재계산과 다릅니다 (max %.3g W).', err);
         end
     end
+end
+
+
+function checkGuessOrder(statesTable, guessTraj, model, systemNames, componentPath, guessPath)
+% The guess is mapped to the problem by column position, so its states (integral
+% states removed) must be the model's states in system order and its controls the
+% optimization controls (model controls except those of a controller, e.g. the
+% PrescribedController AFO) in model order. Names are compared, not only counts.
+    import org.opensim.modeling.*
+    labels = statesTable.getColumnLabels();
+    guessStates = arrayfun(@(k) char(labels.get(k)), 0:labels.size()-1, 'UniformOutput', false)';
+    expectedStates = systemNames(~startsWith(systemNames, [componentPath '/']));
+    names = opensimSimulation.createControlNamesFromModel(model);
+    modelControls = arrayfun(@(k) char(names.get(k)), 0:names.size()-1, 'UniformOutput', false)';
+    expectedControls = modelControls(~ismember(modelControls, controlledActuatorPaths(model)));
+    names = guessTraj.getControlNames();
+    guessControls = arrayfun(@(k) char(names.get(k)), 0:names.size()-1, 'UniformOutput', false)';
+    issues = {};
+    if ~isequal(guessStates, expectedStates)
+        issues{end+1} = sprintf(['states (guess %d, model %d): missing in guess {%s}, not in model {%s}, ', ...
+            'same set but different order %d'], numel(guessStates), numel(expectedStates), ...
+            strjoin(setdiff(expectedStates, guessStates), ', '), strjoin(setdiff(guessStates, expectedStates), ', '), ...
+            isempty(setxor(guessStates, expectedStates)));
+    end
+    if ~isequal(guessControls, expectedControls)
+        issues{end+1} = sprintf(['controls (guess %d, optimization %d): missing in guess {%s}, not optimized {%s}, ', ...
+            'same set but different order %d'], numel(guessControls), numel(expectedControls), ...
+            strjoin(setdiff(expectedControls, guessControls), ', '), strjoin(setdiff(guessControls, expectedControls), ', '), ...
+            isempty(setxor(guessControls, expectedControls)));
+    end
+    if ~isempty(issues)
+        error('moco_WoC_loop: guess %s 가 문제 변수와 맞지 않습니다:\n  %s', guessPath, strjoin(issues, '\n  '));
+    end
+end
+
+
+function paths = controlledActuatorPaths(model)
+% Actuators whose controls a model controller (PrescribedController AFO) sets.
+    import org.opensim.modeling.*
+    paths = {};
+    list = model.getComponentsList();
+    it = list.begin();
+    while ~it.equals(list.end())
+        controller = Controller.safeDownCast(it.deref());
+        if ~isempty(controller)
+            socket = controller.getSocket('actuators');
+            for i = 0:socket.getNumConnectees()-1
+                paths{end+1} = char(Component.safeDownCast( ...
+                    socket.getConnecteeAsObject(i)).getAbsolutePathString()); %#ok<AGROW>
+            end
+        end
+        it.next();
+    end
+end
+
+
+function checkProfileOnModel(model, profile, integratorPath)
+% The model given to Moco must match the profile: forward coordinate, every
+% SmoothSphereHalfSpaceForce listed exactly once in profile.contactPaths, each
+% connected to a sphere on that side's foot and to the floor half-space, the
+% integrator's contact inputs equal to the lists, and (when the profile converts
+% muscles) every muscle a DeGrooteFregly2016Muscle with the converted settings.
+    import org.opensim.modeling.*
+    if ~model.hasComponent(profile.pelvisCoordinatePath)
+        error('moco_WoC_loop: %s profile의 전진 좌표 %s 가 모델에 없습니다.', ...
+            profile.name, profile.pelvisCoordinatePath);
+    end
+    listed = [profile.contactPaths.r, profile.contactPaths.l];
+    sides = [repmat({'r'}, 1, numel(profile.contactPaths.r)), repmat({'l'}, 1, numel(profile.contactPaths.l))];
+    inModel = {};
+    list = model.getComponentsList();
+    it = list.begin();
+    while ~it.equals(list.end())
+        if strcmp(char(it.deref().getConcreteClassName()), 'SmoothSphereHalfSpaceForce')
+            inModel{end+1} = char(it.deref().getAbsolutePathString()); %#ok<AGROW>
+        end
+        it.next();
+    end
+    if numel(unique(listed)) ~= numel(listed) || ~isempty(setxor(listed, inModel))
+        error(['moco_WoC_loop: %s profile 접촉력 목록이 모델의 SmoothSphereHalfSpaceForce와 다릅니다 ', ...
+               '(목록에만 {%s}, 모델에만 {%s}).'], profile.name, strjoin(setdiff(listed, inModel), ', '), ...
+               strjoin(setdiff(inModel, listed), ', '));
+    end
+    for k = 1:numel(listed)
+        force = SmoothSphereHalfSpaceForce.safeDownCast(model.getComponent(listed{k}));
+        sphere = ContactSphere.safeDownCast(force.getConnectee('sphere'));
+        halfSpace = ContactHalfSpace.safeDownCast(force.getConnectee('half_space'));
+        body = char(sphere.getFrame().findBaseFrame().getName());
+        if isempty(halfSpace) || ~endsWith(body, ['_' sides{k}])
+            error('moco_WoC_loop: 접촉력 %s 의 sphere(%s)가 %s 발에 있지 않거나 half space가 없습니다.', ...
+                listed{k}, body, sides{k});
+        end
+    end
+    if model.hasComponent(integratorPath)
+        integrator = model.getComponent(integratorPath);
+        inputs = {'right_contact_forces', profile.contactPaths.r; 'left_contact_forces', profile.contactPaths.l};
+        for k = 1:size(inputs, 1)
+            input = integrator.getInput(inputs{k, 1});
+            connected = arrayfun(@(i) char(input.getConnecteePath(i)), 0:input.getNumConnectees()-1, ...
+                'UniformOutput', false);
+            if ~isequal(connected, strcat(inputs{k, 2}, '|sphere_force'))
+                error('moco_WoC_loop: %s 입력이 접촉력 목록과 다릅니다: %s', inputs{k, 1}, strjoin(connected, ', '));
+            end
+        end
+    end
+    if ~isempty(profile.muscleOps)
+        nMuscle = 0;
+        it = list.begin();
+        while ~it.equals(list.end())
+            if ~isempty(Muscle.safeDownCast(it.deref()))
+                muscle = DeGrooteFregly2016Muscle.safeDownCast(it.deref());
+                if isempty(muscle) || ~muscle.get_ignore_tendon_compliance() || ...
+                        ~muscle.get_ignore_passive_fiber_force() || ...
+                        muscle.get_active_force_width_scale() ~= profile.muscleActiveForceWidthScale
+                    error('moco_WoC_loop: 근육 %s 가 %s 변환 결과와 다릅니다.', ...
+                        char(it.deref().getAbsolutePathString()), profile.muscleOpsText);
+                end
+                nMuscle = nMuscle + 1;
+            end
+            it.next();
+        end
+        if nMuscle ~= profile.numMuscles || model.getCoordinateSet().getSize() ~= profile.numCoordinates
+            error('moco_WoC_loop: %s 모델의 근육 %d개/좌표 %d개가 profile(%d/%d)과 다릅니다.', profile.name, ...
+                nMuscle, model.getCoordinateSet().getSize(), profile.numMuscles, profile.numCoordinates);
+        end
+    end
+end
+
+
+function info = applyProfileBounds(problem, model, profile)
+% Coordinate value bounds of a non-2D profile: rotational rows in degrees
+% (converted to rad), translational rows in m. A row name without _r/_l applies
+% to that coordinate or to <name>_r and <name>_l. Every coordinate except the
+% forward coordinate (time/distance bounds) must get a bound.
+    import org.opensim.modeling.*
+    cs = model.getCoordinateSet();
+    rows = [cellfun(@(b) b * pi / 180, profile.coordinateBoundsDeg(:, 2), 'UniformOutput', false), ...
+            profile.coordinateBoundsDeg(:, 1); profile.translationBounds(:, [2 1])];
+    info = cell(0, 2);
+    for r = 1:size(rows, 1)
+        name = rows{r, 2};
+        if cs.contains(name), targets = {name}; else, targets = {[name '_r'], [name '_l']}; end
+        for t = 1:numel(targets)
+            if ~cs.contains(targets{t})
+                error('moco_WoC_loop: bound 대상 좌표 %s 가 모델에 없습니다.', targets{t});
+            end
+            path = [char(cs.get(targets{t}).getAbsolutePathString()) '/value'];
+            problem.setStateInfo(path, rows{r, 1});
+            info(end+1, :) = {path, rows{r, 1}}; %#ok<AGROW>
+        end
+    end
+    covered = [info(:, 1); {[profile.pelvisCoordinatePath '/value']}];
+    for k = 0:cs.getSize()-1
+        path = [char(cs.get(k).getAbsolutePathString()) '/value'];
+        if ~ismember(path, covered)
+            error('moco_WoC_loop: %s profile에 좌표 %s 의 bound가 없습니다.', profile.name, path);
+        end
+    end
+    fprintf('Profile %s bounds: %d coordinate value bounds (%s)\n', profile.name, size(info, 1), ...
+        strjoin(regexprep(info(:, 1), '^.*/([^/]+)/value$', '$1'), ', '));
+end
+
+
+function out = reportGuessBounds(problem, guessTraj)
+% States of the guess outside the problem's bounds (path, initial, final). IPOPT
+% moves such values inside the bounds, so they are reported, not an error.
+    import org.opensim.modeling.*
+    rep = problem.createRep();
+    names = guessTraj.getStateNames();
+    X = guessTraj.getStatesTrajectoryMat();
+    out = cell(0, 3);
+    for k = 0:names.size()-1
+        name = char(names.get(k));
+        info = rep.getStateInfo(name);
+        x = X(:, k+1);
+        checks = {'path', info.getBounds(), [min(x), max(x)]; 'initial', info.getInitialBounds(), x(1); ...
+                  'final', info.getFinalBounds(), x(end)};
+        for c = 1:size(checks, 1)
+            b = checks{c, 2};
+            if ~b.isSet(), continue; end
+            v = checks{c, 3};
+            gap = max([b.getLower() - min(v), max(v) - b.getUpper(), 0]);
+            if gap > 0
+                out(end+1, :) = {name, checks{c, 1}, gap}; %#ok<AGROW>
+            end
+        end
+    end
+    fprintf('Guess vs bounds: %d state bound(s) violated%s\n', size(out, 1), ...
+        strjoin(cellfun(@(n, w, g) sprintf('\n  %s (%s) by %.4g', n, w, g), out(:, 1), out(:, 2), ...
+        out(:, 3), 'UniformOutput', false), ''));
 end
 
 

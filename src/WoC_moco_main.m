@@ -205,6 +205,9 @@ else
     cost = opts.cost;
 end
 
+% 모델별 경로·접촉력·근육 변환·분석 설정 (moco_WoC_modelProfile; 2D는 기존 값 그대로)
+profile = moco_WoC_modelProfile(model);
+
 mocoObjectiveMode = getOpt(opts, 'mocoObjectiveMode', 'weighted');
 if ~ismember(mocoObjectiveMode, {'weighted', 'minSpeedStateFixed', 'maxSpeedStateFixed', 'minEnergySpeedFixed'})
     error(['opts.mocoObjectiveMode 는 ''weighted'', ''minSpeedStateFixed'', ', ...
@@ -248,7 +251,7 @@ if strcmp(mocoEnergyMetric, 'effort')
     end
     mocoEffortTarget = mocoEnergyTarget;
     energyUnit = '-';
-    energyDefinition = 'effort: int sum_c u_c^2 dt / d_COM; excludes AFO_r and AFO_l; includes lumbarAct';
+    energyDefinition = ['effort: ' profile.effortDefinition];
 else
     % effort 목표값을 CoT 목표값으로 쓰지 않는다.
     if ~isempty(mocoEffortTarget)
@@ -412,6 +415,23 @@ end
 
 if ~ismember(gaitMode, {'modeSym', 'modeAsym'})
     error('opts.gaitMode 는 ''modeSym'' 또는 ''modeAsym'' 이어야 합니다.');
+end
+
+% 모델 profile이 지원하지 않는 조합은 결과 폴더를 만들기 전에 멈춘다 (2D는 모두 지원).
+if ~ismember(modeType, profile.supportedOptModes) || ~ismember(gaitMode, profile.supportedGaitModes)
+    error(['%s profile (%s)은 optMode %s, gaitMode %s 를 지원하지 않습니다 ', ...
+           '(지원 optMode: %s, gaitMode: %s).'], profile.name, model, modeType, gaitMode, ...
+           strjoin(profile.supportedOptModes, ', '), strjoin(profile.supportedGaitModes, ', '));
+end
+if profile.requiresGuess && (~isfield(opts, 'guessInitSto') || isempty(opts.guessInitSto))
+    error('%s profile은 2D 기본 guess를 쓸 수 없으므로 opts.guessInitSto 를 지정해야 합니다.', profile.name);
+end
+if ~isempty(mocoLumbarControlBound) && isempty(profile.lumbarControlPaths)
+    error('%s profile에는 lumbar 토크 구동기가 없어 opts.mocoLumbarControlBound 를 쓸 수 없습니다.', profile.name);
+end
+if mocoPropulsionWeight > 0 && ~strcmp(profile.name, '2D')
+    error(['opts.mocoPropulsionWeight (heel/front 접촉력 2개의 MocoOutputExtremumGoal)는 2D profile ', ...
+           '전용입니다 (%s: 발당 접촉력 %d개).'], profile.name, numel(profile.contactPaths.r));
 end
 
 if ~isfield(opts, 'mocoTimeBound') || isempty(opts.mocoTimeBound)
@@ -652,7 +672,11 @@ runParams = [runParams; ...
     {'effective_final_time_bound_s', mocoTimeBound * boundScale; ...
      'effective_final_pelvis_tx_bound_m', mocoDistBound * boundScale; ...
      'results_root', resultsRoot; ...
-     'effort_definition', 'int sum_c u_c^2 dt / d_COM; excludes AFO_r and AFO_l; includes lumbarAct'}];
+     'effort_definition', profile.effortDefinition; ...
+     'model_profile', profile.name; ...
+     'contact_forces_r', strjoin(profile.contactPaths.r, ' '); ...
+     'contact_forces_l', strjoin(profile.contactPaths.l, ' '); ...
+     'muscle_model_ops', profile.muscleOpsText}];
 if usesIntegrator
     % E0가 고정한(stateFixed) 또는 최소화한(speedFixed) 에너지 지표. 이 항목이 없는 이전 결과는
     % effort 지표로 읽는다.
@@ -726,7 +750,7 @@ else  % modeSym
 end
 
 [~, guessInitName, guessInitExt] = fileparts(guessInitSto);
-AnalySetupPath = fullfile(inputPath, 'analysis_setup.xml');
+AnalySetupPath = fullfile(inputPath, profile.analysisSetupFile);
 modelPath      = fullfile(baseFolder, '..','models');
 
 %% --------------------------------------------------
@@ -1146,7 +1170,7 @@ for i = startIter:endIter
     %------------------------------------------------
 
     idXmlPath      = fullfile(inputPath, 'id_setup.xml');
-    kinQStoPath    = fullfile(AnalyResultDir, '2D_gait_AFO_pc_Kinematics_q.sto');
+    kinQStoPath    = fullfile(AnalyResultDir, [profile.analysisPrefix '_Kinematics_q.sto']);
     % GRF_setup_id.xml이 analy_result/에 저장되므로 moco_result/는 상대경로 ../moco_result/
     currGrfStoPath = sprintf('../moco_result/moco_WoC_Solution_iter%02d_GRF.sto', i);
 
@@ -1163,6 +1187,7 @@ for i = startIter:endIter
     idTool.setExternalLoadsFileName(tempGrfXml);
     idTool.setResultsDir(AnalyResultDir);
     idTool.setOutputGenForceFileName('id_withAssist.sto');
+    excludeIdForces(idTool, profile);
     idTool.run();
 
     % without assist (origin model)
@@ -1172,6 +1197,7 @@ for i = startIter:endIter
     idTool2.setExternalLoadsFileName(tempGrfXml);
     idTool2.setResultsDir(AnalyResultDir);
     idTool2.setOutputGenForceFileName('id_withoutAssist.sto');
+    excludeIdForces(idTool2, profile);
     idTool2.run();
 
     fprintf('Iteration %d done.\n', i);
@@ -1194,6 +1220,23 @@ function val = getOpt(s, field, defaultVal)
     else
         val = defaultVal;
     end
+end
+
+%% ---- ID 설정 헬퍼 ----
+function excludeIdForces(idTool, profile)
+% id_setup.xml의 제외 목록(Muscles)에 profile의 모델 접촉력을 더한다. 외력은 같은 접촉력에서
+% 만든 GRF 파일로만 적용한다 (gait2354). 2D profile은 목록이 비어 기존 설정 그대로다.
+    import org.opensim.modeling.*
+    if isempty(profile.idExtraExcludedForces), return; end
+    excluded = ArrayStr();
+    current = idTool.getExcludedForces();
+    for k = 0:current.getSize()-1
+        excluded.append(current.get(k));
+    end
+    for k = 1:numel(profile.idExtraExcludedForces)
+        excluded.append(profile.idExtraExcludedForces{k});
+    end
+    idTool.setExcludedForces(excluded);
 end
 
 %% ---- 로그 표시용 헬퍼 ----

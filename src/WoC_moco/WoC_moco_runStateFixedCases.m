@@ -86,6 +86,18 @@ function summary = WoC_moco_runStateFixedCases(cfg)
         cfg.speedTarget = NaN;
         if ~isfield(cfg, 'speedTol') || isempty(cfg.speedTol), cfg.speedTol = NaN; end
     end
+    % 모델 profile (좌표 경로, 접촉력 목록, 분석 파일). 지원하지 않는 조합은 case를 만들기 전에 멈춘다.
+    cfg.profile = moco_WoC_modelProfile(cfg.model);
+    if ~ismember(cfg.gaitMode, cfg.profile.supportedGaitModes) || ...
+            ~ismember(cfg.optMode, cfg.profile.supportedOptModes)
+        error('%s profile은 gaitMode %s, optMode %s 를 지원하지 않습니다 (gaitMode: %s, optMode: %s).', ...
+            cfg.profile.name, cfg.gaitMode, cfg.optMode, strjoin(cfg.profile.supportedGaitModes, ', '), ...
+            strjoin(cfg.profile.supportedOptModes, ', '));
+    end
+    if isfield(cfg, 'lumbarControlBound') && ~isempty(cfg.lumbarControlBound) && ...
+            isempty(cfg.profile.lumbarControlPaths)
+        error('%s profile에는 lumbar 토크 구동기가 없어 cfg.lumbarControlBound를 쓸 수 없습니다.', cfg.profile.name);
+    end
     % propulsion 제약 입력 검사와 case 목록 (equality: J_targets, range: J_bounds의 행)
     cfg.propCases = WoC_moco_propulsionCases(cfg);
     cfg.propulsionConstraintMode = cfg.propCases(1).mode;
@@ -256,7 +268,7 @@ function summary = WoC_moco_runStateFixedCases(cfg)
         'Converged'}, targetColumns, propulsionColumns, {'v_avg_mps', 'BoundHits'}]));
 
     try
-        plotCases(summary, summaryDir);
+        plotCases(summary, summaryDir, cfg.profile);
     catch ME
         warning('WoC_moco_runStateFixedCases:PlotFailed', '그림 저장 실패: %s', ME.message);
     end
@@ -347,7 +359,7 @@ function row = emptyRow(cfg, resultDir, caseName, k, impulseScale, boundScale)
         'ObjectiveMode', string(cfg.objectiveMode), ...
         'EnergyMetric', string(cfg.energyMetric), ...
         'EnergyUnit', string(energyUnitOf(cfg.energyMetric)), ...
-        'EnergyDefinition', string(energyDefinitionOf(cfg.energyMetric)), ...
+        'EnergyDefinition', string(energyDefinitionOf(cfg.energyMetric, cfg.profile)), ...
         'PropulsionMetric', string(cfg.propulsionMetric), 'PropulsionDefinition', "", ...
         'Verdict', "", 'SolverStatus', "missing", 'Converged', false, ...
         'Iterations', NaN, 'SolverTime_s', NaN, 'Objective', NaN, ...
@@ -430,7 +442,7 @@ function row = summarizeCase(cfg, resultDir, caseName, k, isSym, impulseScale, .
     end
     row.EnergyMetric = string(runEnergyMetric);
     row.EnergyUnit = string(energyUnitOf(runEnergyMetric));
-    row.EnergyDefinition = string(energyDefinitionOf(runEnergyMetric));
+    row.EnergyDefinition = string(energyDefinitionOf(runEnergyMetric, cfg.profile));
     if isfield(params, 'mocoEnergyTarget') && ~isempty(params.mocoEnergyTarget)
         row.E_target = str2double(params.mocoEnergyTarget);
     elseif isfield(params, 'mocoEffortTarget') && strcmp(runEnergyMetric, 'effort')
@@ -658,7 +670,7 @@ function row = summarizeCase(cfg, resultDir, caseName, k, isSym, impulseScale, .
     [kin, kinLabels] = readSto(fullfile(mocoDir, [prefix '_kinematics.sto']));
     [grf, grfLabels] = readSto(fullfile(mocoDir, [prefix '_GRF.sto']));
     t = kin(:, 1);
-    tx = kin(:, strcmp(kinLabels, '/jointset/groundPelvis/pelvis_tx/value'));
+    tx = kin(:, strcmp(kinLabels, [cfg.profile.pelvisCoordinatePath '/value']));
     row.Indep_v_avg_mps = (tx(end) - tx(1)) / (t(end) - t(1));
     fap = [grf(:, strcmp(grfLabels, 'ground_force_r_vx')), ...
            grf(:, strcmp(grfLabels, 'ground_force_l_vx'))];
@@ -666,16 +678,18 @@ function row = summarizeCase(cfg, resultDir, caseName, k, isSym, impulseScale, .
     row.Indep_P_gate = sum(trapz(grf(:, 1), fap .* g));
     row.Indep_Tplus_s = sum(trapz(grf(:, 1), g));
     row.Indep_P_physical = sum(trapz(grf(:, 1), max(fap, 0)));
+    % COM 위치 파일 (2D: pelvis 고정점 PointKinematics "CoM", gait2354: BodyKinematics 전체 질량중심)
     comFile = fullfile(resultDir, 'result_1', 'analy_result', ...
-        '2D_gait_AFO_pc_PointKinematics_CoM_pos.sto');
+        [cfg.profile.analysisPrefix cfg.profile.comFileSuffix]);
     if isfile(comFile)
         % 궤적에 저장된 control(근육, lumbarAct). AFO 열이 있어도 명시적으로 제외한다.
-        com = readSto(comFile);
+        [com, comLabels] = readSto(comFile);
+        comXYZ = com(:, cellfun(@(c) find(strcmp(comLabels, c)), cfg.profile.comColumns));
         isControl = ~startsWith(kinLabels, {'/jointset', '/effortPropulsion'}) & ...
             ~endsWith(kinLabels, '/activation') & ~strcmp(kinLabels, 'time') & ...
             ~ismember(regexprep(kinLabels, '^.*/', ''), {'AFO_r', 'AFO_l'});
         row.Indep_Effort_noAFO = trapz(t, sum(kin(:, isControl).^2, 2)) / ...
-            norm(com(end, 2:4) - com(1, 2:4));
+            norm(comXYZ(end, :) - comXYZ(1, :));
     end
 
     % 판정에 쓰는 propulsion 제약: 실행 당시 지표와 구간 (equality는 lower = upper = J로
@@ -1004,18 +1018,16 @@ function writeDefinitions(path, cfg, impulseScale, boundScale)
             '    modeSym: half-stride energy / half-stride COM displacement (impulseScale is not applied).'
             '    The effort integral z_E is reported only (Effort_* columns), not constrained.'};
     else
-        energyLines = {
-            'E = (1/d_COM) * int sum_c u_c^2 dt (energy_metric effort)'
-            '    c = model controls excluding AFO_r/AFO_l, weight 1: 18 muscle excitations and'
-            '        lumbarAct (CoordinateActuator, optimal force 1, control = N*m). No reserve actuators.'
-            '    AFO controls are explicitly excluded in both the integrator and weighted effort goal.'
-            '    d_COM = |r_COM(tf) - r_COM(t0)|; identical to the weighted-mode effort goal before weight.'};
+        energyLines = [{'E = (1/d_COM) * int sum_c u_c^2 dt (energy_metric effort)'}
+            cfg.profile.effortControlLines
+            {'    AFO controls are explicitly excluded in both the integrator and weighted effort goal.'
+            '    d_COM = |r_COM(tf) - r_COM(t0)|; identical to the weighted-mode effort goal before weight.'}];
     end
     lines = [metricLines; {
         ''
         speedLine}; energyLines; {
         sprintf('P_gate = %d * int_phase [F_r g(F_r) + F_l g(F_l)] dt  [N*s] (one stride, both feet)', impulseScale)
-        '    F_foot = contactHeel x-force + contactFront x-force on the foot (summed per foot, then gated)'
+        ['    F_foot = ' cfg.profile.contactDefinitionText]
         sprintf('    g(F) = 1 / (1 + exp(-(F - F0)/sigma)), sigma = %.4g N, F0 = %.4g N', cfg.gateSigma, cfg.gateThreshold)
         '    modeSym solves a half stride: the full stride P_gate is 2x the half-stride integral; modeAsym: 1x.'
         '    Not divided by Tplus, stride time, speed, distance, BW or a reference duration.'
@@ -1064,17 +1076,17 @@ function unit = energyUnitOf(energyMetric)
 end
 
 
-function text = energyDefinitionOf(energyMetric)
+function text = energyDefinitionOf(energyMetric, profile)
     if strcmp(energyMetric, 'metabolicCoT')
         text = ['int total_metabolic_rate dt / (mass * d_COM); Bhargava2004 smoothed, ', ...
                 'basal included; solved phase'];
     else
-        text = 'int sum_c u_c^2 dt / d_COM; excludes AFO_r/AFO_l; includes lumbarAct';
+        text = profile.effortDefinitionShort;
     end
 end
 
 
-function plotCases(summary, outDir)
+function plotCases(summary, outDir, profile)
 % Case 색은 J 순서(entity)로 고정한다. 성공/실패는 마커 채움과 라벨로 표시한다.
     % 에너지 축은 한 지표만 그린다 (effort와 CoT 결과를 한 축에 섞지 않는다).
     if numel(unique(summary.EnergyMetric)) ~= 1
@@ -1260,7 +1272,7 @@ function plotCases(summary, outDir)
         yline(ax, 0, 'Color', ink(2, :), 'HandleVisibility', 'off');
         xlabel(ax, 'Stride (%) from t_0 of the solved trajectory');
         ylabel(ax, 'AP-GRF on foot (N)');
-        title(ax, sprintf('%s foot AP-GRF (heel + front)', sides{p, 2}), 'Color', ink(1, :));
+        title(ax, sprintf('%s foot AP-GRF (%s)', sides{p, 2}, profile.contactDescription), 'Color', ink(1, :));
         if p == 1, legend(ax, 'Location', 'best', 'Box', 'off'); end
     end
     saveFigure(fig, fullfile(outDir, 'ap_grf.png'));
@@ -1270,7 +1282,7 @@ function plotCases(summary, outDir)
     for k = 1:n
         [kin, labels] = caseFile(summary(k, :), 'kinematics');
         if isempty(kin), continue; end
-        plot(ax, cyclePct(kin(:, 1)), kin(:, strcmp(labels, '/jointset/groundPelvis/pelvis_tx/speed')), ...
+        plot(ax, cyclePct(kin(:, 1)), kin(:, strcmp(labels, [profile.pelvisCoordinatePath '/speed'])), ...
             'Color', caseColor(k), 'LineWidth', 2, 'LineStyle', lineStyle(ok(k)), ...
             'DisplayName', sprintf('J%d: v_{avg} = %.3f m/s (%s)', k, summary.v_avg_mps(k), shortVerdict(k)));
     end

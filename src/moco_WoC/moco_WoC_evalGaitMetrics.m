@@ -6,8 +6,13 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
 %   적분하며(Moco goal, 플러그인 코드, 궤적의 적분 상태 열을 쓰지 않음), 적분
 %   상태 열은 무시한다.
 %
+%   모델은 moco_WoC_modelProcessor로 읽는다 (최적화와 같은 근육 변환: gait2354는
+%   Thelen -> DeGrooteFregly2016, 2D는 파일 그대로). 접촉력과 전진 좌표는
+%   moco_WoC_modelProfile의 목록·경로를 쓴다.
+%
 %   E = (1/d) * int sum_c u_c^2 dt
-%       c: AFO_r/AFO_l을 제외한 모델 control (근육 excitation 18개, lumbarAct).
+%       c: AFO_r/AFO_l을 제외한 모델 control (2D: 근육 excitation 18개, lumbarAct;
+%          gait2354: 근육 excitation 54개).
 %       E_afo_simpson은 제외된 AFO control의 진단값이며 E에 합산하지 않는다.
 %       d: 질량중심 변위 |r_com(tf) - r_com(t0)| (MocoGoal divide_by_displacement)
 %   CoT = int P_met dt / (mass * d)   [J/kg/m]
@@ -19,7 +24,8 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
 %       모든 점의 P_met이 basal 값과 같으면(근육 미등록) error.
 %   P_gate = impulseScale * int [F_r g(F_r) + F_l g(F_l)] dt          [N*s]
 %   Tplus  = impulseScale * int [g(F_r) + g(F_l)] dt                    [s]
-%       F_foot = contactHeel x-force + contactFront x-force (발에 작용하는 힘)
+%       F_foot = profile.contactPaths의 그 발 접촉력 x-force 합 (발에 작용하는 힘;
+%                2D: contactHeel + contactFront, gait2354: s1-s6 6개를 먼저 합산)
 %       g(F) = 1 / (1 + exp(-(F - F0) / sigma))  (meanPropPerVel의 MeanPropulsiveForce)
 %       mean_propulsive_force = P_gate / Tplus  (impulseScale은 약분됨)
 %   P_physical = impulseScale * int sum_foot max(F_foot, 0) dt (비교용)
@@ -43,7 +49,7 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     if nargin < 6 || isempty(opts), opts = struct(); end
     computeMetabolics = ~isfield(opts, 'metabolics') || opts.metabolics;
 
-    model = Model(modelPath);
+    [~, model, profile] = moco_WoC_modelProcessor(modelPath);
     if computeMetabolics
         [~, metInfo] = moco_WoC_addMetabolics(model);
     end
@@ -81,9 +87,9 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
 
     statesTraj = StatesTrajectory.createFromStatesTable(model, ...
         traj.exportToStatesTable(), false, true);
-    contacts = {'/contactHeel_r', '/contactFront_r'; '/contactHeel_l', '/contactFront_l'};
-    forceComps = cellfun(@(p) SmoothSphereHalfSpaceForce.safeDownCast( ...
-        model.getComponent(p)), contacts, 'UniformOutput', false);
+    contacts = {profile.contactPaths.r, profile.contactPaths.l};
+    forceComps = cellfun(@(paths) cellfun(@(p) SmoothSphereHalfSpaceForce.safeDownCast( ...
+        model.getComponent(p)), paths, 'UniformOutput', false), contacts, 'UniformOutput', false);
     F = zeros(n, 2);       % [right, left] foot AP force [N]
     com = zeros(n, 3);
     P = NaN(n, 1);         % total metabolic rate [W]
@@ -101,9 +107,9 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
             U(k+1, c) = modelCtrl.get(c-1);
         end
         for foot = 1:2
-            for j = 1:2
+            for j = 1:numel(forceComps{foot})
                 F(k+1, foot) = F(k+1, foot) + ...
-                    forceComps{foot, j}.getSphereForce(s).get(1).get(0);
+                    forceComps{foot}{j}.getSphereForce(s).get(1).get(0);
             end
         end
         r = model.calcMassCenterPosition(s);
@@ -136,7 +142,7 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     w = simpsonWeights(t);
     m.n_points = n;
     m.duration = t(end) - t(1);
-    pelvisTx = traj.getStateMat('/jointset/groundPelvis/pelvis_tx/value');
+    pelvisTx = traj.getStateMat([profile.pelvisCoordinatePath '/value']);
     m.distance = pelvisTx(end) - pelvisTx(1);
     m.v_avg = m.distance / m.duration;
     m.com_displacement = norm(com(end, :) - com(1, :));
