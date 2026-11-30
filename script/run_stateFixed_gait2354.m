@@ -14,10 +14,10 @@
 %     3D 반사 부호를 검증하지 않아 막혀 있다. optMode는 modeOff만.
 %   - 좌우 무릎/발목 관절 중심의 수평면 거리 하한 (cfg.jointDistanceMin, MocoFrameDistanceConstraint
 %     path constraint, mesh 구간 중간점에서도 검사). summary에 KneeDistMin_m, AnkleDistMin_m 열.
-% initial guess: inputs/guess_init_gait2354_stateFixed_k3067776.sto (gen_guess_gait2354_stateFixed.m이
-%   gait2354_solution_full26.sto에서 만든 파일). full26은 다른 접촉 모델의 해이므로 새 모델에서
-%   동역학적으로 맞지 않는다 (toes sphere s5/s6이 push-off에서 바닥을 깊게 관통, AP impulse가 큼).
-%   수렴한 해로 취급하지 말고 시작점으로만 쓴다. 이 guess의 J/CoT는 target 선택에 쓰지 않는다.
+% initial guess: inputs/guess_init_gait2354_stateFixed_track.sto (gen_guess_gait2354_stateFixed.m이
+%   gait2354_solution_full26.sto의 좌표와 GRF를 새 모델에서 MocoTrack으로 추종해 만든 파일, pelvis_ty
+%   자유). 이전 guess (_k3067776.sto, full26 + pelvis_ty offset)는 calcn sphere가 바닥에 닿지 않는
+%   toe-only 궤적이었고 G008이 toe walking 국소해로 수렴했다. 추종 해의 J/CoT는 target 선택에 쓰지 않는다.
 % 결과: run_stateFixed.m과 같은 구조 (<resultsDir>/<Index><번호>_<baseTag>_..._asym_J<k>/ 등).
 %   Index를 2D 결과(H)와 다르게 두어 번호가 섞이지 않게 한다. 기존 결과 폴더는 덮어쓰지 않는다.
 % 플러그인이 없거나 C++ 소스가 바뀌었으면 먼저 빌드 (빌드 후 MATLAB을 새로 시작):
@@ -66,7 +66,7 @@ else
         'timeBound', {[0.4, 1.5]}, ...
         'distBound', {[0.20, 1.0]});
 end
-stateFixedGuess = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_k3067776.sto');
+stateFixedGuess = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_track.sto');
 if ~isfile(stateFixedGuess)
     error('run_stateFixed_gait2354:NoGuess', '%s 가 없습니다. 먼저 gen_guess_gait2354_stateFixed.m을 실행하세요.', ...
         stateFixedGuess);
