@@ -31,10 +31,11 @@
 %      - bound: moco_WoC_modelProfile 'gait2354'의 좌표/이동 bound (G run과 같다), pelvis_tx는
 %        초기값 0. 시간은 full26 한 보행주기로 고정.
 %      - solver: CasADi, mesh meshIntervals (G run과 같은 격자), IPOPT 허용오차 1e-4.
-%   6. solve 후 저장 (수렴하지 못하면 경고 후 unseal한 마지막 iterate를 저장)하고, 추종 오차,
+%   6. solve 후 저장 (수렴하지 못하면 경고 후 unseal한 마지막 iterate를 저장)하고, 같은 이름 뒤에
+%      _GRF.sto로 발별 GRF (moco_WoC_writeGRF, G run의 _GRF.sto와 같은 형식)를 저장한다. 추종 오차,
 %      접촉 패턴 (calcn/toes sphere 하중 비율, 접지 구간), 지표 (v_COM, P_gate, effort, CoT, 관절
 %      중심 거리)를 출력한다.
-% 결과 파일이 이미 있으면 solve 전에 덮어쓰지 않고 멈춘다. IPOPT 로그는 MATLAB 출력이 아니라
+% 결과 파일 (해 또는 GRF)이 이미 있으면 solve 전에 덮어쓰지 않고 멈춘다. IPOPT 로그는 MATLAB 출력이 아니라
 % 프로세스 표준 출력이므로 남기려면 다음처럼 실행한다:
 %   matlab -batch "gen_guess_gait2354_stateFixed" | Tee-Object gen_guess_track.log
 
@@ -60,8 +61,11 @@ grfPath = fullfile(sourceDir, 'gait2354_solution_GRF_full26.sto');
 modelFile = 'gait2354_afo_extraContact.osim';
 modelPath = fullfile(thisScriptDir, '..', 'models', modelFile);
 outPath = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_track.sto');
-if isfile(outPath)
-    error('gen_guess_gait2354_stateFixed:Exists', '이미 있습니다 (덮어쓰지 않음): %s', outPath);
+grfOutPath = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_track_GRF.sto');
+for existing = {outPath, grfOutPath}
+    if isfile(existing{1})
+        error('gen_guess_gait2354_stateFixed:Exists', '이미 있습니다 (덮어쓰지 않음): %s', existing{1});
+    end
 end
 
 profile = moco_WoC_modelProfile(modelFile);
@@ -242,6 +246,7 @@ header = fileread(outPath);
 numIterations = regexp(header, 'num_iterations=(\d+)', 'tokens', 'once');
 fprintf('written: %s\n  status %s, %s iterations, solver %.0f s\n', outPath, char(solution.getStatus()), ...
     numIterations{1}, solution.getSolverDuration());
+moco_WoC_writeGRF(outPath, modelPath, grfOutPath);
 objective = regexp(header, '(?m)^objective=([^\r\n]+)', 'tokens', 'once');
 terms = regexp(header, 'objective_(\w+)=([^\r\n]+)', 'tokens');
 fprintf('  objective %s = %s\n', objective{1}, ...
