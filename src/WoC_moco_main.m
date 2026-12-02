@@ -352,6 +352,14 @@ if isSpeedFixed
 elseif ~isempty(mocoSpeedTarget)
     error('opts.mocoSpeedTarget 은 minEnergySpeedFixed 모드에서만 씁니다.');
 end
+% minEnergySpeedFixed의 4항 목적함수 weight (gait2354, moco_WoC_gaitObjective). 비어 있으면 기존 E cost.
+mocoObjectiveWeights = getOpt(opts, 'mocoObjectiveWeights', []);
+if ~isempty(mocoObjectiveWeights)
+    if ~isSpeedFixed || ~strcmp(profile.name, 'gait2354')
+        error('opts.mocoObjectiveWeights 는 gait2354 profile의 minEnergySpeedFixed 전용입니다.');
+    end
+    mocoObjectiveWeights = moco_WoC_gaitObjective('weights', mocoObjectiveWeights);
+end
 mocoLumbarControlBound = getOpt(opts, 'mocoLumbarControlBound', []);
 if ~isempty(mocoLumbarControlBound) && (~isnumeric(mocoLumbarControlBound) || ...
         numel(mocoLumbarControlBound) ~= 2 || any(~isfinite(mocoLumbarControlBound)) || ...
@@ -546,7 +554,12 @@ if mocoPropulsionWeight > 0
 end
 fprintf('  mocoObjectiveMode: %s\n', mocoObjectiveMode);
 if isSpeedFixed
-    if strcmp(mocoEnergyMetric, 'metabolicCoT')
+    if ~isempty(mocoObjectiveWeights)
+        fprintf(['  objective: minimize 4-term gait objective (moco_WoC_gaitObjective, weight 1): ', ...
+                 'w_met %g, w_act %g, w_acc %g, w_pass %g; E (%s) reported only\n'], ...
+            mocoObjectiveWeights.metabolicRate, mocoObjectiveWeights.activation, ...
+            mocoObjectiveWeights.jointAcceleration, mocoObjectiveWeights.passiveTorque, mocoEnergyMetric);
+    elseif strcmp(mocoEnergyMetric, 'metabolicCoT')
         fprintf('  objective: minimize metabolic CoT [J/kg/m] (weight 1, Bhargava2004 incl. basal)\n');
     else
         fprintf('  objective: minimize effort E = int sum_c u_c^2 dt / d_COM (weight 1)\n');
@@ -643,6 +656,7 @@ MocoOpts.mocoEffortTarget = mocoEffortTarget;   % effort 지표일 때만 (이�
 MocoOpts.mocoEnergyMetric = mocoEnergyMetric;
 MocoOpts.mocoEnergyTarget = mocoEnergyTarget;
 MocoOpts.mocoSpeedTarget = mocoSpeedTarget;   % minEnergySpeedFixed 전용 (다른 모드는 [])
+MocoOpts.mocoObjectiveWeights = mocoObjectiveWeights;   % 4항 목적함수 weight struct ([]: 기존 E cost)
 MocoOpts.mocoLumbarControlBound = mocoLumbarControlBound;
 MocoOpts.mocoPropulsionTarget = mocoPropulsionTarget;   % equality 전용 (range는 [])
 MocoOpts.mocoPropulsionConstraintMode = mocoPropulsionConstraintMode;
@@ -677,6 +691,7 @@ if isWoC
                              'cost', cost}];
 end
 for f = fieldnames(MocoOpts)'
+    if isstruct(MocoOpts.(f{1})), continue; end   % mocoObjectiveWeights: 아래 objective_weight_* 항목
     runParams(end+1, :) = {f{1}, MocoOpts.(f{1})}; %#ok<AGROW>
 end
 % boundScale / effPropulsionReferenceDuration 은 파라미터 출력 전에 계산함.
@@ -706,7 +721,19 @@ if usesIntegrator
                 '/effortPropulsion|metabolic_energy, divide_by_mass, divide_by_displacement, endpoint_constraint']};
         end
     end
-    if isSpeedFixed
+    if isSpeedFixed && ~isempty(mocoObjectiveWeights)
+        % 4항 목적함수: 요약은 objective_definition으로 이 실행을 구분하고 항별 값은
+        % *_objectiveTerms.csv (solve 후)에서 읽는다.
+        gaitObjective = moco_WoC_gaitObjective('spec');
+        runParams = [runParams; {'objective_definition', gaitObjective.definition; ...
+            'energy_cost', 'none (cost is MocoGaitObjectiveGoal gait_objective, weight 1; E is reported only)'}];
+        for f = gaitObjective.weightNames
+            runParams(end+1, :) = {['objective_weight_' f{1}], mocoObjectiveWeights.(f{1})}; %#ok<AGROW>
+        end
+        runParams(end+1, :) = {'speed_constraint', sprintf(['MocoAverageSpeedGoal average_speed_constraint: ', ...
+            'v_des - |r_COM(tf) - r_COM(t0)| / (tf - t0) = 0, v_des = %.10g m/s, endpoint_constraint'], ...
+            mocoSpeedTarget)};
+    elseif isSpeedFixed
         energyOutput = '/effortPropulsion|effort_integral, divide_by_displacement';
         energyCost = 'effort_cost';
         if strcmp(mocoEnergyMetric, 'metabolicCoT')
@@ -1135,7 +1162,7 @@ for i = startIter:endIter
                      'control_sto', controlRefStoPath; ...
                      'saved_at', char(datetime('now', 'Format', 'yyyy-MM-dd HH:mm:ss'))}]);
 
-    sol = moco_WoC_loop(controlRefStoPath, guessStoPath, i, AnalyResultDir, baseOsimPath, MocoOpts);
+    [sol, mocoSetup] = moco_WoC_loop(controlRefStoPath, guessStoPath, i, AnalyResultDir, baseOsimPath, MocoOpts);
 
     %------------------------------------------------
     % 3-8b. Sealed 검사: solver 실패(미수렴/max iter) 시
@@ -1150,6 +1177,8 @@ for i = startIter:endIter
         resOpts_unseal.prefix    = sprintf('moco_WoC_Solution_iter%02d_unseal', i);
         resOpts_unseal.gaitMode  = gaitMode;
         moco_WoC_getResult(sol, mocoResultDir, resOpts_unseal);
+        writeObjectiveTerms(sol, mocoSetup, mocoObjectiveWeights, profile, ...
+            fullfile(mocoResultDir, [resOpts_unseal.prefix '_objectiveTerms.csv']));
         sealedOccurred = true;
         sealedIter     = i;
         break;
@@ -1163,6 +1192,8 @@ for i = startIter:endIter
     resOpts.prefix    = sprintf('moco_WoC_Solution_iter%02d', i);
     resOpts.gaitMode  = gaitMode;
     moco_WoC_getResult(sol, mocoResultDir, resOpts);
+    writeObjectiveTerms(sol, mocoSetup, mocoObjectiveWeights, profile, ...
+        fullfile(mocoResultDir, [resOpts.prefix '_objectiveTerms.csv']));
 
     %------------------------------------------------
     % 3-10. 현재 iter 결과에 대한 analysis (전 모드 공통)
@@ -1235,6 +1266,21 @@ function val = getOpt(s, field, defaultVal)
         val = s.(field);
     else
         val = defaultVal;
+    end
+end
+
+%% ---- 4항 목적함수 결과 헬퍼 ----
+function writeObjectiveTerms(sol, setup, weights, profile, filePath)
+% 4항 목적함수 실행이면 해의 weight, 항별 적분·weighted cost, 총 objective, pelvis 변위, 보고용 CoT
+% (moco_WoC_gaitObjective 'evaluate', Moco 문제와 같은 component)와 solver objective를
+% Parameter,Value CSV로 저장한다. 실패해도 이후 analysis/ID는 계속하며, 요약은 파일이 없으면
+% objective 검사를 실패로 남긴다.
+    if isempty(weights), return; end
+    try
+        r = moco_WoC_gaitObjective('evaluate', setup.study, setup.model, sol, weights, profile, 'solution');
+        WoC_moco_saveParameters(filePath, [r.table; {'solver_objective', sol.getObjective()}]);
+    catch ME
+        warning('WoC_moco_main:ObjectiveTerms', '4항 목적함수 항별 값을 저장하지 못했습니다: %s', ME.message);
     end
 end
 

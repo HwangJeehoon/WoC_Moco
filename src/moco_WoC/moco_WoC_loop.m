@@ -34,8 +34,13 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
 %                            (MocoAverageSpeedGoal endpoint constraint)로 고정하고 같은 J
 %                            제약에서 E (mocoEnergyMetric)를 cost로 최소화한다.
 %       .mocoSpeedTarget : 'minEnergySpeedFixed'의 평균속도 v0 [m/s] (질량중심 변위 / phase 시간)
+%       .mocoObjectiveWeights : 'minEnergySpeedFixed' 전용 (gait2354). 주면 E cost 대신 4항 목적함수
+%                            MocoGaitObjectiveGoal 'gait_objective' (weight 1)를 최소화한다
+%                            (moco_WoC_gaitObjective; struct metabolicRate, activation,
+%                            jointAcceleration, passiveTorque). 비어 있으면 기존 E cost (default).
 %       .mocoEnergyMetric : min/maxSpeedStateFixed에서 E가 고정하는 에너지 지표
-%                            (minEnergySpeedFixed에서는 최소화하는 지표)
+%                            (minEnergySpeedFixed에서는 최소화하는 지표; mocoObjectiveWeights를 주면
+%                            최소화하지 않고 요약 지표로만 쓴다)
 %                            'effort' (default): (1/d_COM) int sum_c u_c^2 dt [-]
 %                            'metabolicCoT': Bhargava2004 total_metabolic_rate의
 %                            적분 / (mass * d_COM) [J/kg/m]
@@ -102,7 +107,19 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     if ~ismember(energyMetric, {'effort', 'metabolicCoT'})
         error('opts.mocoEnergyMetric 는 ''effort'' 또는 ''metabolicCoT'' 여야 합니다.');
     end
-    useCoT = useIntegrator && strcmp(energyMetric, 'metabolicCoT');
+    % minEnergySpeedFixed의 4항 목적함수 (moco_WoC_gaitObjective). 이때 적분기에는 E 상태가 필요
+    % 없으므로 effort 적분 상태만 두고 (integratorEnergyMetric), E는 요약 지표로만 남는다.
+    objectiveWeights = getOpt(opts, 'mocoObjectiveWeights', []);
+    useGaitObjective = ~isempty(objectiveWeights);
+    if useGaitObjective
+        if ~isSpeedFixed
+            error('moco_WoC_loop: mocoObjectiveWeights 는 minEnergySpeedFixed 전용입니다.');
+        end
+        objectiveWeights = moco_WoC_gaitObjective('weights', objectiveWeights);
+    end
+    integratorEnergyMetric = energyMetric;
+    if useGaitObjective, integratorEnergyMetric = 'effort'; end
+    useCoT = useIntegrator && strcmp(integratorEnergyMetric, 'metabolicCoT');
     energyTarget = getOpt(opts, 'mocoEnergyTarget', []);
     if isempty(energyTarget) && strcmp(energyMetric, 'effort')
         energyTarget = getOpt(opts, 'mocoEffortTarget', []);
@@ -289,6 +306,10 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
         end
         addEffortPropulsionIntegrator(model, integratorPath, ...
             gateSigma, gateThreshold, impulseScale, useMeanForce, metabolicRatePath, profile);
+        if useGaitObjective
+            % 4항 목적함수의 항 (상태 없음; 모델 파일의 passive torque 13개를 읽는다)
+            moco_WoC_gaitObjective('addTerms', model, profile);
+        end
         problem.setModelProcessor(ModelProcessor(model));
     end
     modelState = model.initSystem();
@@ -391,10 +412,21 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
         % MocoAverageSpeedGoal endpoint constraint v_des - d_COM/(tf - t0) = 0
         % with d_COM = |r_COM(tf) - r_COM(t0)|, the same displacement that
         % normalizes E (modeSym: half stride). No other cost is added.
-        addStateFixedGoals(problem, integratorPath, energyMetric, [], ...
-            propSpec, [], useMeanForce, speedTarget);
+        %
+        % With mocoObjectiveWeights the cost is instead the four-term gait
+        % objective (MocoGaitObjectiveGoal gait_objective, weight 1, divided
+        % by the pelvis_tx displacement; moco_WoC_gaitObjective) and no E cost
+        % is added. The speed and J constraints are the same.
+        addStateFixedGoals(problem, integratorPath, integratorEnergyMetric, [], ...
+            propSpec, [], useMeanForce, speedTarget, [], useGaitObjective);
         energyText = 'E = effort z_E(tf)/d_COM';
         if useCoT, energyText = 'E = metabolic CoT z_met(tf)/(mass d_COM) [J/kg/m]'; end
+        if useGaitObjective
+            moco_WoC_gaitObjective('addGoal', problem, objectiveWeights, profile);
+            energyText = sprintf(['4-term gait objective / d_pelvis (w_met %g, w_act %g, w_acc %g, ', ...
+                'w_pass %g)'], objectiveWeights.metabolicRate, objectiveWeights.activation, ...
+                objectiveWeights.jointAcceleration, objectiveWeights.passiveTorque);
+        end
         if useMeanForce
             gateText = sprintf('mean propulsive force, gate sigma %.4g N, F0 %.4g N', gateSigma, gateThreshold);
         else
@@ -601,9 +633,16 @@ function [moco_WoC_Solution, setup] = moco_WoC_loop(controlInitStoPath, guessSto
     %--------------------------------------------------------------
     if useIntegrator
         setup.propulsionChecks = checkStateFixedGoals(problem, integratorPath, propSpec, ...
-            useMeanForce, energyMetric, energyTarget, metabolicRatePath, speedTarget);
+            useMeanForce, integratorEnergyMetric, energyTarget, metabolicRatePath, speedTarget, ...
+            objectiveWeights, profile);
         checkConstraintOutputsOnGuess(study, problem, model, guessTraj, integratorPath, ...
-            energyMetric, useMeanForce, impulseScale, guessMetrics, metabolicRatePath);
+            integratorEnergyMetric, useMeanForce, impulseScale, guessMetrics, metabolicRatePath);
+    end
+    setup.objectiveWeights = objectiveWeights;
+    if useGaitObjective
+        % 항별 값을 guess에서 계산해 보여 준다 (weights, 적분, cost, pelvis 변위, CoT).
+        setup.objectiveGuess = moco_WoC_gaitObjective('evaluate', study, model, guessTraj, ...
+            objectiveWeights, profile, 'guess');
     end
     if ~strcmp(profile.name, '2D')
         setup.guessBounds = reportGuessBounds(problem, guessTraj);
@@ -688,7 +727,7 @@ end
 
 
 function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, ...
-        propSpec, speedWeight, useMeanForce, speedTarget, coordinatePath)
+        propSpec, speedWeight, useMeanForce, speedTarget, coordinatePath, skipEnergyCost)
 % Add the v_avg cost (weight speedWeight, negative to maximize), the energy
 % endpoint equality constraint (E = effort or metabolic CoT, energyMetric)
 % and the propulsion constraint of propSpec (propulsionSpec):
@@ -703,9 +742,15 @@ function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, 
 % average_speed_constraint v_des - d_COM/(tf - t0) = 0 (v_des = speedTarget)
 % replaces the v_avg cost, and the energy output becomes a MocoFinalOutputGoal
 % cost (weight 1, same output and normalization) instead of E = E0.
+% With skipEnergyCost (speedTarget only) no energy goal is added: the caller
+% adds the four-term gait objective cost instead (moco_WoC_gaitObjective).
 % No penalty, center-tracking or slack cost is added.
     import org.opensim.modeling.*
     isSpeedFixed = nargin >= 8 && ~isempty(speedTarget);
+    skipEnergyCost = nargin >= 10 && skipEnergyCost;
+    if skipEnergyCost && ~isSpeedFixed
+        error('addStateFixedGoals: skipEnergyCost 는 speedTarget과 함께만 씁니다.');
+    end
 
     if isSpeedFixed
         speedGoal = MocoAverageSpeedGoal('average_speed_constraint');
@@ -713,7 +758,10 @@ function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, 
         speedGoal.setMode('endpoint_constraint');
         speedGoal.setEndpointConstraintBounds(equalityBounds(0));
         problem.addGoal(speedGoal);
-        energyGoal = MocoFinalOutputGoal(energyCostName(energyMetric), 1);
+        energyGoal = [];
+        if ~skipEnergyCost
+            energyGoal = MocoFinalOutputGoal(energyCostName(energyMetric), 1);
+        end
     else
         speedGoal = MocoGoal.safeDownCast( ...
             OpenSimObject.newInstanceOfType('MocoCoordinateAverageSpeedGoal'));
@@ -727,21 +775,25 @@ function addStateFixedGoals(problem, componentPath, energyMetric, energyTarget, 
     if strcmp(energyMetric, 'metabolicCoT')
         % CoT = z_met(tf) / (mass * d_COM) [J/kg/m] (MocoGoal mass and COM
         % displacement of the solved phase; no g, no duration).
-        energyGoal.setOutputPath([componentPath '|metabolic_energy']);
-        energyGoal.setDivideByMass(true);
         problem.setStateInfo([componentPath '/metabolic_energy'], [-Inf, Inf], 0);
-    else
-        % E = z_E(tf) / d_COM: same displacement normalization as the effort goal.
-        energyGoal.setOutputPath([componentPath '|effort_integral']);
     end
-    energyGoal.setDivideByDisplacement(true);
-    if isSpeedFixed
-        energyGoal.setMode('cost');
-    else
-        energyGoal.setMode('endpoint_constraint');
-        energyGoal.setEndpointConstraintBounds(equalityBounds(energyTarget));
+    if ~isempty(energyGoal)
+        if strcmp(energyMetric, 'metabolicCoT')
+            energyGoal.setOutputPath([componentPath '|metabolic_energy']);
+            energyGoal.setDivideByMass(true);
+        else
+            % E = z_E(tf) / d_COM: same displacement normalization as the effort goal.
+            energyGoal.setOutputPath([componentPath '|effort_integral']);
+        end
+        energyGoal.setDivideByDisplacement(true);
+        if isSpeedFixed
+            energyGoal.setMode('cost');
+        else
+            energyGoal.setMode('endpoint_constraint');
+            energyGoal.setEndpointConstraintBounds(equalityBounds(energyTarget));
+        end
+        problem.addGoal(energyGoal);
     end
-    problem.addGoal(energyGoal);
 
     if useMeanForce
         % Mean propulsive force: r(t0) = r(tf) = 0 gives Iplus = m * Tplus,
@@ -965,7 +1017,7 @@ end
 
 
 function checks = checkStateFixedGoals(problem, componentPath, propSpec, useMeanForce, ...
-        energyMetric, energyTarget, metabolicRatePath, speedTarget)
+        energyMetric, energyTarget, metabolicRatePath, speedTarget, objectiveWeights, profile)
 % Check on the problem Moco solves that v_avg is the only cost, that the
 % energy (effort E or metabolic CoT) and P are endpoint constraints
 % (createRep initializes the goals, so an unsupported endpoint constraint
@@ -987,15 +1039,26 @@ function checks = checkStateFixedGoals(problem, componentPath, propSpec, useMean
 % (same output and normalization, cost mode, weight 1), no energy constraint
 % exists, and the MocoAverageSpeedGoal average_speed_constraint must have
 % desired speed speedTarget, endpoint constraint mode and bounds [0, 0].
+% With objectiveWeights (minEnergySpeedFixed, four-term gait objective) the
+% only cost is gait_objective (moco_WoC_gaitObjective 'check': class,
+% weights, paths, stage) and no energy cost or constraint exists at all.
     import org.opensim.modeling.*
     isSpeedFixed = nargin >= 8 && ~isempty(speedTarget);
+    useGaitObjective = nargin >= 9 && ~isempty(objectiveWeights);
     names = @(v) arrayfun(@(k) char(v.get(k)), 0:v.size()-1, 'UniformOutput', false);
     rep = problem.createRep();
     costs = names(rep.createCostNames());
     constraints = names(rep.createEndpointConstraintNames());
     fprintf('Moco costs: %s | endpoint constraints: %s\n', ...
         strjoin(costs, ', '), strjoin(constraints, ', '));
-    if isSpeedFixed
+    if useGaitObjective
+        if ~isSpeedFixed
+            error('moco_WoC_loop: 4항 목적함수는 minEnergySpeedFixed 전용입니다.');
+        end
+        energyName = moco_WoC_gaitObjective('spec').goalName;
+        expectedCosts = {energyName};
+        expected = {'average_speed_constraint', 'propulsion_constraint'};
+    elseif isSpeedFixed
         energyName = energyCostName(energyMetric);
         expectedCosts = {energyName};
         expected = {'average_speed_constraint', 'propulsion_constraint'};
@@ -1024,7 +1087,10 @@ function checks = checkStateFixedGoals(problem, componentPath, propSpec, useMean
     isCoT = strcmp(energyMetric, 'metabolicCoT');
     expectedOutput = [componentPath '|effort_integral'];
     if isCoT, expectedOutput = [componentPath '|metabolic_energy']; end
-    if isSpeedFixed
+    if useGaitObjective
+        checks.gaitObjective = moco_WoC_gaitObjective('check', rep, objectiveWeights, profile);
+        checks.energyBounds = [NaN, NaN];
+    elseif isSpeedFixed
         goal = MocoFinalOutputGoal.safeDownCast(rep.getCost(energyName));
         fprintf(['  %s: output %s, divide_by_mass %d, divide_by_displacement %d, ', ...
                  'cost %d, weight %g\n'], energyName, char(goal.getOutputPath()), ...
@@ -1042,13 +1108,15 @@ function checks = checkStateFixedGoals(problem, componentPath, propSpec, useMean
         modeOk = goal.getModeIsEndpointConstraint() && isequal(bounds, [energyTarget, energyTarget]);
         checks.speedWeight = rep.getCost('average_speed').getWeight();
     end
-    if ~strcmp(char(goal.getOutputPath()), expectedOutput) || ...
-            goal.getDivideByMass() ~= isCoT || ~goal.getDivideByDisplacement() || ...
-            goal.getDivideByDuration() || ~modeOk
-        error('moco_WoC_loop: %s 의 output/정규화/mode/bound가 %s 정의와 다릅니다.', ...
-            energyName, energyMetric);
+    if ~useGaitObjective
+        if ~strcmp(char(goal.getOutputPath()), expectedOutput) || ...
+                goal.getDivideByMass() ~= isCoT || ~goal.getDivideByDisplacement() || ...
+                goal.getDivideByDuration() || ~modeOk
+            error('moco_WoC_loop: %s 의 output/정규화/mode/bound가 %s 정의와 다릅니다.', ...
+                energyName, energyMetric);
+        end
+        checks.energyBounds = bounds;
     end
-    checks.energyBounds = bounds;
     if isSpeedFixed
         % v_des - d_COM/(tf - t0) = 0: desired speed, endpoint constraint, bounds [0, 0], no
         % extra normalization of the constraint value.
@@ -1139,7 +1207,7 @@ function checks = checkStateFixedGoals(problem, componentPath, propSpec, useMean
         checks.propulsionBounds = pBounds;
         checks.propulsionBoundSource = 'propulsion_constraint endpoint bounds';
     end
-    stageNames = {'Topology', 'Model (or lower)', 'Instance', 'Time', 'Position', 'Velocity', ...
+    stageNames = {'Topology (or lower)', 'Model', 'Instance', 'Time', 'Position', 'Velocity', ...
                   'Dynamics', 'Acceleration', 'Report'};
     stageGoals = expected;
     if isSpeedFixed, stageGoals{end+1} = energyName; end   % energy cost reads the state output
@@ -1527,8 +1595,9 @@ end
 function level = stageLevel(stage)
 % SimTK::Stage level (Topology = 1, Model = 2, Instance = 3, Time = 4, ...).
 % The MATLAB binding has no level accessor, so count the steps down through
-% the runtime stages (Instance ... Report); Model or lower returns 2.
-    level = 2;
+% the runtime stages (Model ... Report; Simbody LowestRuntime = Model);
+% Topology or lower returns 1.
+    level = 1;
     while stage.isInRuntimeRange()
         level = level + 1;
         stage = stage.prev();

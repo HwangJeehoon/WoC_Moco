@@ -6166,6 +6166,85 @@
 					<!--The maximum force this actuator can produce.-->
 					<optimal_force>368</optimal_force>
 				</PathActuator>
+				<!--Passive joint limit torques of predictsim_mtp (getLimitTorques, d = 0.1): tau = k0*exp(k1*(q-theta_upper)) + k2*exp(k3*(q-theta_lower)) - 0.1*qdot [N*m], q [rad], qdot [rad/s]. Coefficients: src/moco_WoC/moco_WoC_gaitObjective.m (spec).-->
+				<ExpressionBasedCoordinateForce name="passive_hip_flexion_r">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_flexion_r</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-2.44*exp(5.05*(q-1.81))+1.51*exp(-21.88*(q+0.6981))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_hip_flexion_l">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_flexion_l</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-2.44*exp(5.05*(q-1.81))+1.51*exp(-21.88*(q+0.6981))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_hip_adduction_r">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_adduction_r</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.03*exp(14.94*(q-0.5))+0.03*exp(-14.94*(q+0.5))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_hip_adduction_l">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_adduction_l</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.03*exp(14.94*(q-0.5))+0.03*exp(-14.94*(q+0.5))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_hip_rotation_r">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_rotation_r</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.03*exp(14.94*(q-0.92))+0.03*exp(-14.94*(q+0.92))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_hip_rotation_l">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>hip_rotation_l</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.03*exp(14.94*(q-0.92))+0.03*exp(-14.94*(q+0.92))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_knee_angle_r">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>knee_angle_r</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-6.09*exp(33.94*(q-0.13))+11.03*exp(-11.33*(q+2.4))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_knee_angle_l">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>knee_angle_l</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-6.09*exp(33.94*(q-0.13))+11.03*exp(-11.33*(q+2.4))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_ankle_angle_r">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>ankle_angle_r</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-2.03*exp(38.11*(q-0.52))+0.18*exp(-12.12*(q+0.74))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_ankle_angle_l">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>ankle_angle_l</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-2.03*exp(38.11*(q-0.52))+0.18*exp(-12.12*(q+0.74))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_lumbar_extension">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>lumbar_extension</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.35*exp(30.72*(q-0.17))+0.25*exp(-20.36*(q+0.5235987755982988))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_lumbar_bending">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>lumbar_bending</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.25*exp(20.36*(q-0.3490658503988659))+0.25*exp(-20.36*(q+0.3490658503988659))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
+				<ExpressionBasedCoordinateForce name="passive_lumbar_rotation">
+					<!--Coordinate (name) to apply force to.-->
+					<coordinate>lumbar_rotation</coordinate>
+					<!--Expression of the force magnitude as a function of the coordinate value (q)and its time derivative (qdot). Note, expression cannot have any whitespace separating characters-->
+					<expression>-0.25*exp(20.36*(q-0.3490658503988659))+0.25*exp(-20.36*(q+0.3490658503988659))-0.1*qdot</expression>
+				</ExpressionBasedCoordinateForce>
 			</objects>
 			<groups>
 				<ObjectGroup name="R_hip_abd">

@@ -14,10 +14,20 @@
 %     3D 반사 부호를 검증하지 않아 막혀 있다. optMode는 modeOff만.
 %   - 좌우 무릎/발목 관절 중심의 수평면 거리 하한 (cfg.jointDistanceMin, MocoFrameDistanceConstraint
 %     path constraint, mesh 구간 중간점에서도 검사). summary에 KneeDistMin_m, AnkleDistMin_m 열.
-% initial guess: inputs/guess_init_gait2354_stateFixed_track.sto (gen_guess_gait2354_stateFixed.m이
-%   gait2354_solution_full26.sto의 좌표와 GRF를 새 모델에서 MocoTrack으로 추종해 만든 파일, pelvis_ty
-%   자유). 이전 guess (_k3067776.sto, full26 + pelvis_ty offset)는 calcn sphere가 바닥에 닿지 않는
-%   toe-only 궤적이었고 G008이 toe walking 국소해로 수렴했다. 추종 해의 J/CoT는 target 선택에 쓰지 않는다.
+%   - 모델 파일에 passive joint torque 13개 (ExpressionBasedCoordinateForce passive_<좌표>,
+%     predictsim_mtp 계수; hip 3자유도/knee/ankle 좌우, lumbar 3자유도). guess, 최적화, 후처리가 같은
+%     모델을 쓰며 ID (id_with/withoutAssist)는 이 힘을 빼고 net joint moment로 계산한다.
+%   - minEnergySpeedFixed의 cost는 4항 목적함수 하나 (objectiveWeights, moco_WoC_gaitObjective):
+%       J = [w_met ΣEdot²/(N·mass) + w_act mean(a²) + w_acc mean((qdd/scale)²) + w_pass mean(τ_pass²)]의
+%           한 보행주기 적분 / pelvis_tx 변위
+%     E (cfg.energyMetric)는 최소화하지 않고 요약 지표로만 남는다. summary에 W_*, Cost_*, Objective,
+%     ObjectiveRecomputed, CoT_gaitObjective (근육 대사율 + basal 1.2·mass, 한 번만) 열.
+%     min/maxSpeedStateFixed는 기존 정의 그대로다.
+% initial guess: inputs/guess_init_gait2354_stateFixed_passive.sto (gen_guess_gait2354_stateFixed.m이
+%   추종 해 _track.sto (gen_guess_gait2354_stateFixed_track.m)에서 warm start해 같은 4항 목적함수,
+%   pelvis 평균속도 1.33 m/s, 주기성, profile bound로 푼 해). 이전 guess (_k3067776.sto, full26 +
+%   pelvis_ty offset)는 toe-only 궤적이었고 G008이 toe walking 국소해로 수렴했다.
+%   guess의 J/CoT는 target 선택에 쓰지 않는다.
 % 결과: run_stateFixed.m과 같은 구조 (<resultsDir>/<Index><번호>_<baseTag>_..._asym_J<k>/ 등).
 %   Index를 2D 결과(H)와 다르게 두어 번호가 섞이지 않게 한다. 기존 결과 폴더는 덮어쓰지 않는다.
 % 플러그인이 없거나 C++ 소스가 바뀌었으면 먼저 빌드 (빌드 후 MATLAB을 새로 시작):
@@ -27,15 +37,23 @@ thisScriptDir = fileparts(mfilename('fullpath'));
 addpath(genpath(fullfile(thisScriptDir, '..', 'src')));
 
 %% ===== 사용자 입력 ===== %%
+% 4항 목적함수 weight (minEnergySpeedFixed 전용; gen_guess_gait2354_stateFixed.m과 같은 정의).
+% 기본값 500 / 2000 / 50000 / 1000 (predictsim_mtp). 0이면 그 항을 뺀다.
+objectiveWeights.metabolicRate = 500;        % w_met  : ΣEdot²/(N·mass) (smooth Bhargava, excitation = activation)
+objectiveWeights.activation = 2000;          % w_act  : mean(a²) (근육 54개)
+objectiveWeights.jointAcceleration = 50000;  % w_acc  : mean((qdd/scale)²) (좌표 19개)
+objectiveWeights.passiveTorque = 1000;       % w_pass : mean(τ_pass²) (passive torque 13개)
+
 Index = 'G';                   % 결과 폴더 접두어 (gait2354). 같은 Index의 마지막 번호 다음부터 이어간다
 
 % 목적함수 설정 (run_stateFixed.m과 같다)
 %   에너지 고정 모드 : 'minSpeedStateFixed' | 'maxSpeedStateFixed' : E = E0 (E0_effort/E0_CoT), J 제약에서 평균속도 최소/최대화
-%   속도 고정 모드 : 'minEnergySpeedFixed' : v_COM = v0 (v0_list), J 제약에서 E (cfg.energyMetric) 최소화 (E0는 쓰지 않음)
+%   속도 고정 모드 : 'minEnergySpeedFixed' : v_COM = v0 (v0_list), J 제약에서 4항 목적함수 (objectiveWeights) 최소화
+%                    (E0는 쓰지 않음, cfg.energyMetric은 요약 지표)
 cfg.objectiveMode = 'minEnergySpeedFixed';
 
 % 에너지 항 설정 (Effort / CoT). target 값은 gait2354 실험 값으로 직접 넣는다.
-cfg.energyMetric = 'metabolicCoT';  % 'effort' | 'metabolicCoT'
+cfg.energyMetric = 'effort';  % 'effort' | 'metabolicCoT' (minEnergySpeedFixed에서는 요약 지표 E)
 E0_effort = [];                     % effort target들 (weight 곱하기 전 effort metric, 무차원; 근육 54개 기준)
 E0_CoT = [];                        % metabolic CoT target들 [J/kg/m]
 
@@ -47,7 +65,7 @@ cfg.speedTol = 1e-4;            % |v_COM - v0| 검증 허용오차 [m/s] (SpeedP
 cfg.propulsionMetric = 'impulse'; % 'impulse' | 'meanForce'
 cfg.propulsionConstraintMode = 'range'; % 'equality' | 'range'
 % cfg.J_targets = [35, 45];     % equality 전용
-cfg.J_bounds = [30 40; 40 50];  % range 전용 n x 2
+cfg.J_bounds = [30 50; 50 70];  % range 전용 n x 2
 
 % Bound 및 Initial guess 설정 (반 걸음 기준 값이며 modeAsym은 WoC_moco_main/moco_WoC_loop이 x2)
 if strcmp(cfg.objectiveMode, 'maxSpeedStateFixed')
@@ -66,10 +84,10 @@ else
         'timeBound', {[0.4, 1.5]}, ...
         'distBound', {[0.20, 1.0]});
 end
-stateFixedGuess = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_track.sto');
+stateFixedGuess = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_passive.sto');
 if ~isfile(stateFixedGuess)
-    error('run_stateFixed_gait2354:NoGuess', '%s 가 없습니다. 먼저 gen_guess_gait2354_stateFixed.m을 실행하세요.', ...
-        stateFixedGuess);
+    error('run_stateFixed_gait2354:NoGuess', ['%s 가 없습니다. 먼저 gen_guess_gait2354_stateFixed.m을 ', ...
+        '실행하세요 (warm start: gen_guess_gait2354_stateFixed_track.m의 _track.sto).'], stateFixedGuess);
 end
 propCases = WoC_moco_propulsionCases(cfg);
 guessFor = @(target, setName) repmat({stateFixedGuess}, 1, numel(propCases));   % target: E0 또는 v0
@@ -84,7 +102,7 @@ cfg.gaitMode = 'modeAsym';      % gait2354 profile은 modeAsym (한 보행주기
 cfg.meshIntervals = 50;         % 한 보행주기 전체를 50구간으로 나눔 (301점 guess는 이 격자로 보간)
 cfg.convergenceTolerance = 1e-4;
 cfg.constraintTolerance = 1e-4;
-cfg.maxIterations = 3000;
+cfg.maxIterations = 5000;
 % 좌우 관절 중심 수평면 거리 하한 [m]: [무릎 (tibia_r-tibia_l 원점), 발목 (talus_r-talus_l 원점)].
 % 다리가 서로 관통하지 않게 하는 충돌 하한이며 목표 보폭 폭이 아니다. []이면 제약 없음.
 cfg.jointDistanceMin = [0.10, 0.08];
@@ -101,6 +119,7 @@ else
 end
 isSpeedFixed = strcmp(cfg.objectiveMode, 'minEnergySpeedFixed');
 if isSpeedFixed
+    cfg.objectiveWeights = objectiveWeights;   % runStateFixedCases -> WoC_moco_main -> moco_WoC_loop
     targetList = v0_list;
 else
     targetList = E0_list;
@@ -159,6 +178,7 @@ if strcmp(cfg.propulsionMetric, 'meanForce'), metricTag = '_mpf'; end
 if strcmp(propCases(1).mode, 'range'), metricTag = [metricTag '_jrange']; end
 energyTag = '';
 if strcmp(cfg.energyMetric, 'metabolicCoT'), energyTag = '_cot'; end
+if isSpeedFixed, energyTag = '_obj4'; end   % 4항 목적함수 (E는 요약 지표)
 runTime = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
 if isSpeedFixed
     baseTag = sprintf('gait2354_speedFixed_min%s%s_%s', metricTag, energyTag, runTime);
@@ -171,7 +191,9 @@ for e = 1:numel(targetList)
     if isSpeedFixed
         cfg.speedTarget = targetList(e);
         targetTag = ['V' strrep(sprintf('%g', cfg.speedTarget), '.', 'p')];
-        targetText = sprintf('v0 = %g m/s (minimize %s)', cfg.speedTarget, cfg.energyMetric);
+        targetText = sprintf('v0 = %g m/s (minimize 4-term objective, w = %g/%g/%g/%g)', cfg.speedTarget, ...
+            objectiveWeights.metabolicRate, objectiveWeights.activation, ...
+            objectiveWeights.jointAcceleration, objectiveWeights.passiveTorque);
     else
         cfg.E0 = targetList(e);
         targetTag = ['E' strrep(sprintf('%g', cfg.E0), '.', 'p')];
@@ -207,7 +229,8 @@ else
     allSummary = vertcat(summaries{:});
     writetable(allSummary, fullfile(cfg.resultsDir, [baseTag '_bounds_summary.csv']));
     if isSpeedFixed
-        targetColumns = {'EnergyMetric', 'SpeedTarget_mps', 'SpeedCOM_mps', 'SpeedPass', 'E_actual'};
+        targetColumns = {'SpeedTarget_mps', 'SpeedCOM_mps', 'SpeedPass', 'Objective', ...
+            'ObjectiveRecomputed', 'CoT_gaitObjective', 'EnergyMetric', 'E_actual'};
     else
         targetColumns = {'EnergyMetric', 'E_target', 'E_actual'};
     end

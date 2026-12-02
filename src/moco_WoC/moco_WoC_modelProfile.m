@@ -112,8 +112,12 @@ function P = gait2354Profile()
     % 실제 전체 모델 질량중심 (BodyKinematics center_of_mass)
     P.comFileSuffix = '_BodyKinematics_pos_global.sto';
     P.comColumns = {'center_of_mass_X', 'center_of_mass_Y', 'center_of_mass_Z'};
-    % ID는 모델 접촉력을 빼고 GRF 파일(같은 접촉력에서 만든 외력)만 적용한다.
-    P.idExtraExcludedForces = regexprep([P.contactPaths.r, P.contactPaths.l], '^/', '');
+    % ID는 모델 접촉력을 빼고 GRF 파일(같은 접촉력에서 만든 외력)만 적용한다. 모델에 저장된
+    % passive joint torque 13개 (moco_WoC_gaitObjective)도 빼서 ID 결과가 이전처럼 순 관절
+    % 모멘트(근육 + passive)로 남게 한다.
+    gaitObjective = moco_WoC_gaitObjective('spec');
+    P.idExtraExcludedForces = [regexprep([P.contactPaths.r, P.contactPaths.l], '^/', ''), ...
+        {gaitObjective.passive.force}];
     P.effortDefinition = ['int sum_c u_c^2 dt / d_COM; excludes AFO_r and AFO_l; ', ...
         '54 muscle excitations (no torque actuators)'];
     P.effortDefinitionShort = 'int sum_c u_c^2 dt / d_COM; excludes AFO_r/AFO_l; 54 muscles, no lumbarAct';

@@ -12,6 +12,8 @@ function summary = WoC_moco_runStateFixedCases(cfg)
 %   objectiveMode = 'minEnergySpeedFixed'이면 E0 대신 평균속도 v0 = cfg.speedTarget로:
 %
 %     minimize    E (energyMetric, cost weight 1)
+%                 또는 cfg.objectiveWeights가 있으면 gait2354 4항 목적함수 J (moco_WoC_gaitObjective;
+%                 E는 보고 지표로만 남는다)
 %     subject to  v_COM = |r_COM(tf) - r_COM(t0)| / (tf - t0) = v0 (MocoAverageSpeedGoal),
 %                 J 제약 (equality 또는 range), 기존 동역학/주기성/대칭성/bounds
 %
@@ -42,6 +44,10 @@ function summary = WoC_moco_runStateFixedCases(cfg)
 %                          | 'meanForce' (J = 평균 추진력 P_gate / Tplus [N])
 %     objectiveMode      : 'minSpeedStateFixed' (없으면 이 값) | 'maxSpeedStateFixed' |
 %                          'minEnergySpeedFixed'
+%     objectiveWeights   : minEnergySpeedFixed 전용 4항 목적함수 weight struct (metabolicRate,
+%                          activation, jointAcceleration, passiveTorque; gait2354). 없거나 비어 있으면
+%                          기존 E cost. summary에 W_*, Cost_* (w*int term dt/d_pelvis),
+%                          ObjectiveRecomputed, PelvisDisplacement_m, CoT_gaitObjective 열을 남긴다.
 %     speedWeight        : 평균속도 cost weight 크기 w_v (없으면 1)
 %     lumbarControlBound : lumbarAct control 범위 [lower, upper] [N*m]
 %                          (없거나 비어 있으면 모델의 control 범위)
@@ -134,6 +140,15 @@ function summary = WoC_moco_runStateFixedCases(cfg)
         warning('WoC_moco_runStateFixedCases:EffortTolIgnored', ...
             'cfg.effortTol은 effort 지표용이므로 metabolicCoT 판정에는 cfg.energyTol만 씁니다.');
     end
+    % minEnergySpeedFixed의 4항 목적함수 weight (없거나 비어 있으면 기존 E cost).
+    % min/maxSpeedStateFixed는 기존 정의(E 제약, 평균속도 극값)를 그대로 쓴다.
+    if ~isfield(cfg, 'objectiveWeights'), cfg.objectiveWeights = []; end
+    if ~isempty(cfg.objectiveWeights)
+        if ~isSpeedFixed
+            error('cfg.objectiveWeights 는 minEnergySpeedFixed 전용입니다 (%s는 기존 정의).', cfg.objectiveMode);
+        end
+        cfg.objectiveWeights = moco_WoC_gaitObjective('weights', cfg.objectiveWeights);
+    end
     if iscell(cfg.guessSto) && numel(cfg.guessSto) ~= numel(cfg.propCases)
         error('guessSto가 cell이면 propulsion case 수와 길이가 같아야 합니다 (%d vs %d).', ...
             numel(cfg.guessSto), numel(cfg.propCases));
@@ -188,6 +203,9 @@ function summary = WoC_moco_runStateFixedCases(cfg)
             opts.mocoEnergyMetric = cfg.energyMetric;
             if isSpeedFixed
                 opts.mocoSpeedTarget = cfg.speedTarget;
+                if ~isempty(cfg.objectiveWeights)
+                    opts.mocoObjectiveWeights = cfg.objectiveWeights;
+                end
             else
                 opts.mocoEnergyTarget = cfg.E0;
                 opts.mocoSpeedWeight = cfg.speedWeight;
@@ -216,7 +234,12 @@ function summary = WoC_moco_runStateFixedCases(cfg)
             opts.mocoMaxIterations = cfg.maxIterations;
             if iscell(guess), opts.guessInitSto = guess{k}; else, opts.guessInitSto = guess; end
             opts.resultsDir = resultsRoot;
-            if isSpeedFixed
+            if isSpeedFixed && ~isempty(cfg.objectiveWeights)
+                w = cfg.objectiveWeights;
+                targetText = sprintf(['v0=%.6g m/s, minimize 4-term gait objective (w_met %g, w_act %g, ', ...
+                    'w_acc %g, w_pass %g)'], cfg.speedTarget, w.metabolicRate, w.activation, ...
+                    w.jointAcceleration, w.passiveTorque);
+            elseif isSpeedFixed
                 targetText = sprintf('v0=%.6g m/s, minimize %s', cfg.speedTarget, cfg.energyMetric);
             else
                 targetText = sprintf('E0=%.6g %s (%s)', cfg.E0, energyUnitOf(cfg.energyMetric), cfg.energyMetric);
@@ -270,6 +293,9 @@ function summary = WoC_moco_runStateFixedCases(cfg)
     if isSpeedFixed
         targetColumns = {'SpeedTarget_mps', 'SpeedCOM_mps', 'SpeedResidual_mps', 'SpeedPass', ...
             'E_actual', 'E_constraint_value', 'OnlyEnergyCost'};
+        if ~isempty(cfg.objectiveWeights)
+            targetColumns = [targetColumns, {'Objective', 'ObjectiveRecomputed', 'CoT_gaitObjective'}];
+        end
     else
         targetColumns = {'E_target', 'E_actual', 'E_residual', 'E_pass', 'E_constraint_value'};
     end
@@ -410,6 +436,20 @@ function row = emptyRow(cfg, resultDir, caseName, k, impulseScale, boundScale)
         'DistBound_m', string(mat2str(cfg.distBound * boundScale)), ...
         'EnergyTol', cfg.energyTol, 'PropulsionTol', cfg.propulsionTol, ...
         'ResultDir', string(resultDir), 'RunMessage', "", 'SummaryError', "");
+    % 4항 목적함수 (minEnergySpeedFixed + objectiveWeights 실행만 값이 있다): 실행 당시 weight,
+    % 항별 weighted cost w*int term dt/d_pelvis, 그 합, pelvis 변위, 보고용 CoT (basal 1.2*mass 한 번)
+    row.ObjectiveDefinition = "";
+    gaitObjective = moco_WoC_gaitObjective('spec');
+    for n = gaitObjective.weightNames
+        row.(['W_' n{1}]) = NaN;
+    end
+    for n = gaitObjective.weightNames
+        row.(['Cost_' n{1}]) = NaN;
+    end
+    row.ObjectiveRecomputed = NaN;
+    row.PelvisDisplacement_m = NaN;
+    row.MuscleMetabolicEnergy_J = NaN;
+    row.CoT_gaitObjective = NaN;
     % 좌우 관절 중심 최소 거리 (profile에 쌍이 있을 때만 열이 생긴다; 2D는 없음)
     for q = 1:size(cfg.profile.jointDistancePairs, 1)
         row.(jointDistanceColumn(cfg.profile.jointDistancePairs{q, 1})) = NaN;
@@ -622,7 +662,34 @@ function row = summarizeCase(cfg, resultDir, caseName, k, isSym, impulseScale, .
     end
     if ~isempty(zP), row.P_gate_constraint_value = impulseScale * zP(end); end
     if ~isempty(zM), row.MPF_constraint_value = zM(1); end
-    if isSpeedFixedRun
+    isGaitObjectiveRun = isSpeedFixedRun && isfield(params, 'objective_definition') && ...
+        startsWith(params.objective_definition, 'gait_objective');
+    if isGaitObjectiveRun
+        % objective = gait_objective (weight 1). WoC_moco_main이 같은 궤적에서 component 출력으로
+        % 다시 계산한 항별 값 (<prefix>_objectiveTerms.csv)의 합과 같아야 한다.
+        gaitObjective = moco_WoC_gaitObjective('spec');
+        row.ObjectiveDefinition = "gait_objective";
+        termsFile = regexprep(solFile, '_kinematics(_half)?\.sto$', '_objectiveTerms.csv');
+        terms = readParams(termsFile);
+        for n = gaitObjective.weightNames
+            [~, row.(['W_' n{1}])] = numericParam(params, ['objective_weight_' n{1}]);
+            [~, row.(['Cost_' n{1}])] = numericParam(terms, ['cost_' n{1}]);
+        end
+        [~, row.ObjectiveRecomputed] = numericParam(terms, 'objective');
+        [~, row.PelvisDisplacement_m] = numericParam(terms, 'pelvis_displacement_m');
+        [~, row.MuscleMetabolicEnergy_J] = numericParam(terms, 'muscle_metabolic_energy_J');
+        [~, row.CoT_gaitObjective] = numericParam(terms, 'CoT_J_per_kg_m');
+        costName = gaitObjective.goalName;
+        if ~isequal(termNames, {['objective_' costName]})
+            row.ObjectiveCheckIssue = "cost terms '" + row.ObjectiveTerms + "' (expected '" + costName + "')";
+        elseif ~isfile(termsFile)
+            row.ObjectiveCheckIssue = "missing objective terms file " + string(termsFile);
+        elseif ~(abs(row.Objective - row.ObjectiveRecomputed) <= 1e-6 * max(1, abs(row.ObjectiveRecomputed)))
+            row.ObjectiveCheckIssue = string(sprintf('objective %.6g differs from the recomputed gait objective %.6g', ...
+                row.Objective, row.ObjectiveRecomputed));
+        end
+        row.OnlyEnergyCost = row.ObjectiveCheckIssue == "";
+    elseif isSpeedFixedRun
         % objective = E cost (weight 1) = 적분 상태로 계산한 E (E_constraint_value와 같은 정의).
         % E에는 target이 없으므로 이 검사가 의도한 문제를 풀었는지 보는 유일한 확인이다.
         costName = energyCostNameOf(char(row.EnergyMetric));
@@ -920,10 +987,29 @@ function writeDefinitions(path, cfg, impulseScale, boundScale)
     end
     energyUnit = energyUnitOf(cfg.energyMetric);
     isSpeedFixed = strcmp(cfg.objectiveMode, 'minEnergySpeedFixed');
+    useGaitObjective = isSpeedFixed && ~isempty(cfg.objectiveWeights);
+    speedFixedCost = energyName;
     if isSpeedFixed
         % E는 cost (target 없음), 평균속도가 endpoint equality다.
         costName = energyCostNameOf(cfg.energyMetric);
-        if isCoT
+        if useGaitObjective
+            gaitObjective = moco_WoC_gaitObjective('spec');
+            w = cfg.objectiveWeights;
+            speedFixedCost = 'the 4-term gait objective J';
+            costLine = sprintf(['    J (cost, weight 1): MocoGaitObjectiveGoal %s = (1/d_pelvis) int [ %g sum_m Edot_m^2/(N mass) ', ...
+                '+ %g mean a^2 + %g mean (qdd/s)^2 + %g mean tau_pass^2 ] dt\n', ...
+                '        d_pelvis = pelvis_tx(tf) - pelvis_tx(t0) (PelvisDisplacement_m); Edot_m = smooth Bhargava2004 ', ...
+                'per muscle (predictsim_mtp, excitation = activation, no basal);\n', ...
+                '        qdd: %d coordinates scaled by bounds.py getBoundsAcceleration; tau_pass: %d ', ...
+                'ExpressionBasedCoordinateForces of the model (force_magnitude)\n', ...
+                '        W_*: weights of the run; Cost_* = w * int term dt / d_pelvis; ObjectiveRecomputed = sum Cost_* ', ...
+                '(WoC_moco_main, *_objectiveTerms.csv)\n', ...
+                '        CoT_gaitObjective = (int sum_m Edot_m dt + 1.2 mass T) / (mass d_pelvis) [J/kg/m] ', ...
+                '(basal once; CoT_simpson keeps OpenSim total_metabolic_rate incl. basal)\n', ...
+                '        E (%s) is reported only (no E cost)'], gaitObjective.goalName, w.metabolicRate, w.activation, ...
+                w.jointAcceleration, w.passiveTorque, cfg.profile.numCoordinates, numel(gaitObjective.passive), ...
+                cfg.energyMetric);
+        elseif isCoT
             costLine = sprintf(['    E (cost, weight 1): MocoFinalOutputGoal %s z_met(tf)/(mass d_COM) ', ...
                 '[J/kg/m] (E_constraint_value = objective)'], costName);
         else
@@ -989,13 +1075,17 @@ function writeDefinitions(path, cfg, impulseScale, boundScale)
         jName = 'P_gate';
         if strcmp(cfg.propulsionMetric, 'meanForce'), jName = 'mean propulsive force'; end
         metricLines{1} = sprintf(['%s: minimize %s (cost) s.t. v_COM = %g m/s, ' jRel ' (endpoint constraints)'], ...
-            cfg.objectiveMode, energyName, cfg.speedTarget, jName);
+            cfg.objectiveMode, speedFixedCost, cfg.speedTarget, jName);
+        objectiveCheckText = 'the single E cost and equal the E state value';
+        if useGaitObjective
+            objectiveCheckText = 'the single gait_objective cost and equal ObjectiveRecomputed';
+        end
         speedLine = ['v_avg = (pelvis_tx(tf) - pelvis_tx(t0)) / (tf - t0)  [m/s] (reported; the constrained ', ...
             'speed is v_COM = d_COM / (tf - t0), SpeedCOM_mps)'];
         verdictLine = sprintf(['%s\n%s\n%s'], ...
             ['Verdict: v0 is read from mocoSpeedTarget of the run (never from cfg); missing or invalid -> ', ...
              '"Speed metadata missing/invalid: ..." (SpeedMetadataIssue, SpeedPass false).'], ...
-            ['         OnlyEnergyCost: the objective must be the single E cost and equal the E state value; ', ...
+            ['         OnlyEnergyCost: the objective must be ' objectiveCheckText '; ', ...
              'otherwise "Objective check failed: ..." (ObjectiveCheckIssue). Both come before convergence.'], ...
             ['         Then solver convergence (Converged), speed equality (SpeedPass), propulsion ', ...
              'constraint (PropulsionPass) and time/dist bound hits (BoundHits) are judged separately;']);
