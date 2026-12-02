@@ -25,7 +25,8 @@
 %     min/maxSpeedStateFixed는 기존 정의 그대로다.
 % initial guess: inputs/guess_init_gait2354_stateFixed_passive.sto (gen_guess_gait2354_stateFixed.m이
 %   추종 해 _track.sto (gen_guess_gait2354_stateFixed_track.m)에서 warm start해 같은 4항 목적함수,
-%   pelvis 평균속도 1.33 m/s, 주기성, profile bound로 푼 해). 이전 guess (_k3067776.sto, full26 +
+%   pelvis 평균속도 1.33 m/s, 주기성, profile bound로 푼 해). gen_guess는 results/<resultIndex><번호>_.../에
+%   저장만 하므로 고른 해의 kinematics/GRF를 이 이름으로 직접 옮긴다. 이전 guess (_k3067776.sto, full26 +
 %   pelvis_ty offset)는 toe-only 궤적이었고 G008이 toe walking 국소해로 수렴했다.
 %   guess의 J/CoT는 target 선택에 쓰지 않는다.
 % 결과: run_stateFixed.m과 같은 구조 (<resultsDir>/<Index><번호>_<baseTag>_..._asym_J<k>/ 등).
@@ -86,8 +87,9 @@ else
 end
 stateFixedGuess = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_passive.sto');
 if ~isfile(stateFixedGuess)
-    error('run_stateFixed_gait2354:NoGuess', ['%s 가 없습니다. 먼저 gen_guess_gait2354_stateFixed.m을 ', ...
-        '실행하세요 (warm start: gen_guess_gait2354_stateFixed_track.m의 _track.sto).'], stateFixedGuess);
+    error('run_stateFixed_gait2354:NoGuess', ['%s 가 없습니다. gen_guess_gait2354_stateFixed.m 결과 ', ...
+        '(results/<resultIndex><번호>_.../result_1/moco_result/*_kinematics.sto) 중 하나를 골라 이 이름으로 옮기세요.'], ...
+        stateFixedGuess);
 end
 propCases = WoC_moco_propulsionCases(cfg);
 guessFor = @(target, setName) repmat({stateFixedGuess}, 1, numel(propCases));   % target: E0 또는 v0

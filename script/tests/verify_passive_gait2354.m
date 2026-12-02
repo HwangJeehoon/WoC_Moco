@@ -10,7 +10,7 @@ function report = verify_passive_gait2354(workDir, opts)
 %   2. 토크 식: 13개 모두 대표 q/qdot (하한 밖, 중간, 상한 밖 x qdot -2/0/3)에서
 %      force 값 = k0 exp(k1 (q - theta_u)) + k2 exp(k3 (q - theta_l)) - 0.1 qdot. knee_angle_r은 표로 출력.
 %   3. 두 스크립트 (gen_guess_gait2354_stateFixed.m, run_stateFixed_gait2354.m): 같은 모델 파일, 같은
-%      weight (= spec 기본값), gen_guess의 출력 guess = run의 guess, 같은 helper (addTerms/addGoal).
+%      weight (= spec 기본값), gen_guess가 안내하는 복사 대상 = run의 guess, 같은 helper (addTerms/addGoal).
 %   4. main 문제 (moco_WoC_loop, mocoSkipSolve, minEnergySpeedFixed + 4항 목적함수): cost는
 %      gait_objective 하나 (loop 내부 검사 포함), 기존 E cost/constraint 없음, guess의 상태/control
 %      이름과 순서 = 문제의 system order / optimization control, guess 평가 값 (weight, 항별 적분,
@@ -115,7 +115,7 @@ function report = verify_passive_gait2354(workDir, opts)
     guessName = 'guess_init_gait2354_stateFixed_passive.sto';
     check(contains(genText, ['modelFile = ''' modelFile '''']) && contains(runText, ['cfg.model = ''' modelFile '''']) && ...
         contains(genText, guessName) && contains(runText, guessName), ...
-        sprintf('scripts: same model %s; gen_guess output = run guess (%s)', modelFile, guessName));
+        sprintf('scripts: same model %s; gen_guess copy target = run guess (%s)', modelFile, guessName));
     helperCalls = {'moco_WoC_gaitObjective(''addTerms''', 'moco_WoC_gaitObjective(''addGoal''', ...
         'moco_WoC_gaitObjective(''check'''};
     check(all(cellfun(@(c) contains(genText, c), helperCalls)) && ...
