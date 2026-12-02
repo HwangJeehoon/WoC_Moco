@@ -1,6 +1,7 @@
 # OpenSim/Moco plugin used by moco_WoC_loop when
 # opts.mocoObjectiveMode = 'minSpeedStateFixed' (EffortPropulsionIntegrator and
-# MocoCoordinateAverageSpeedGoal).
+# MocoCoordinateAverageSpeedGoal) and by the gait2354 four-term objective
+# (GaitObjectiveTerms and MocoGaitObjectiveGoal, moco_WoC_gaitObjective.m).
 #
 # Build from MATLAB with build_osimFixedEffortPropulsion.m, or manually against
 # the OpenSim installation that MATLAB uses:
@@ -22,6 +23,10 @@ add_library(osimFixedEffortPropulsion SHARED
     EffortPropulsionIntegrator.cpp
     MocoCoordinateAverageSpeedGoal.h
     MocoCoordinateAverageSpeedGoal.cpp
+    GaitObjectiveTerms.h
+    GaitObjectiveTerms.cpp
+    MocoGaitObjectiveGoal.h
+    MocoGaitObjectiveGoal.cpp
     RegisterTypes_osimFixedEffortPropulsion.cpp)
 target_compile_definitions(osimFixedEffortPropulsion
     PRIVATE OSIMFIXEDEFFORTPROPULSION_EXPORTS)

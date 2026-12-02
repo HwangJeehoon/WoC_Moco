@@ -15,7 +15,8 @@ class Coordinate;
 
 Unlike MocoAverageSpeedGoal (center of mass, matched to a desired speed),
 the value itself is the cost; with a positive weight Moco minimizes the
-average speed. */
+average speed. In endpoint_constraint mode (gen_guess_gait2354_stateFixed.m)
+the bounds fix the average speed of the coordinate. */
 class OSIMFIXEDEFFORTPROPULSION_API MocoCoordinateAverageSpeedGoal
         : public MocoGoal {
     OpenSim_DECLARE_CONCRETE_OBJECT(MocoCoordinateAverageSpeedGoal, MocoGoal);
@@ -35,6 +36,7 @@ public:
     }
 
 protected:
+    bool getSupportsEndpointConstraintImpl() const override { return true; }
     void initializeOnModelImpl(const Model&) const override;
     void calcGoalImpl(
             const GoalInput& input, SimTK::Vector& goal) const override;
