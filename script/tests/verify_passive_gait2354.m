@@ -9,8 +9,9 @@ function report = verify_passive_gait2354(workDir, opts)
 %      각각 spec의 좌표에 붙어 있고 힘을 적용한다. ID 제외 목록에 13개가 모두 있다.
 %   2. 토크 식: 13개 모두 대표 q/qdot (하한 밖, 중간, 상한 밖 x qdot -2/0/3)에서
 %      force 값 = k0 exp(k1 (q - theta_u)) + k2 exp(k3 (q - theta_l)) - 0.1 qdot. knee_angle_r은 표로 출력.
-%   3. 두 스크립트 (gen_guess_gait2354_stateFixed.m, run_stateFixed_gait2354.m): 같은 모델 파일, 같은
-%      weight (= spec 기본값), gen_guess가 안내하는 복사 대상 = run의 guess, 같은 helper (addTerms/addGoal).
+%   3. 두 스크립트 (gen_guess_gait2354_stateFixed.m, run_stateFixed_gait2354.m): 같은 모델 파일, run의
+%      weight = spec 기본값, gen_guess의 case 행렬 (meshTolerance n x 2, objectiveWeights n x 4)이 유효,
+%      gen_guess가 안내하는 복사 대상 = run의 guess, 같은 helper (addTerms/addGoal).
 %   4. main 문제 (moco_WoC_loop, mocoSkipSolve, minEnergySpeedFixed + 4항 목적함수): cost는
 %      gait_objective 하나 (loop 내부 검사 포함), 기존 E cost/constraint 없음, guess의 상태/control
 %      이름과 순서 = 문제의 system order / optimization control, guess 평가 값 (weight, 항별 적분,
@@ -107,11 +108,22 @@ function report = verify_passive_gait2354(workDir, opts)
     genText = fileread(fullfile(repo, 'script', 'gen_guess_gait2354_stateFixed.m'));
     runText = fileread(fullfile(repo, 'script', 'run_stateFixed_gait2354.m'));
     loopText = fileread(fullfile(repo, 'src', 'moco_WoC', 'moco_WoC_loop.m'));
-    wGen = scriptWeights(genText);
     wRun = scriptWeights(runText);
-    check(isequal(wGen, wRun, S.defaultWeights), sprintf(['scripts: same weights = default ', ...
+    check(isequal(wRun, S.defaultWeights), sprintf(['run script: weights = default ', ...
         '(met %g, act %g, acc %g, pass %g)'], wRun.metabolicRate, wRun.activation, ...
         wRun.jointAcceleration, wRun.passiveTorque));
+    % gen_guess는 case 조합 (meshTolerance 행 x objectiveWeights 행)이라 run과 weight가 같을 필요는 없다.
+    genMesh = scriptMatrix(genText, 'meshTolerance');
+    genWeights = scriptMatrix(genText, 'objectiveWeights');
+    check(size(genMesh, 2) == 2 && ~isempty(genMesh) && all(isfinite(genMesh(:))) && ...
+        all(genMesh(:, 1) >= 1 & genMesh(:, 1) == round(genMesh(:, 1))) && all(genMesh(:, 2) > 0) && ...
+        size(genWeights, 2) == numel(S.weightNames) && ~isempty(genWeights) && ...
+        all(isfinite(genWeights(:)) & genWeights(:) >= 0), ...
+        sprintf('gen_guess: meshTolerance %s x objectiveWeights %s = %d cases', mat2str(genMesh), ...
+        mat2str(genWeights), size(genMesh, 1) * size(genWeights, 1)));
+    runRow = cellfun(@(n) wRun.(n), S.weightNames);
+    fprintf('  (info) run weights %s among gen_guess objectiveWeights rows: %d\n', mat2str(runRow), ...
+        ismember(runRow, genWeights, 'rows'));
     guessName = 'guess_init_gait2354_stateFixed_passive.sto';
     check(contains(genText, ['modelFile = ''' modelFile '''']) && contains(runText, ['cfg.model = ''' modelFile '''']) && ...
         contains(genText, guessName) && contains(runText, guessName), ...
@@ -264,6 +276,18 @@ function w = scriptWeights(text)
         w.(tokens{k}{1}) = str2double(tokens{k}{2});
     end
     w = moco_WoC_gaitObjective('weights', w);
+end
+
+
+function M = scriptMatrix(text, name)
+% 스크립트의 '<name> = [ ... ];' 행렬 (여러 줄, 줄 끝 주석과 ... 허용). 없거나 숫자 행렬이 아니면 [].
+    M = [];
+    body = regexp(text, ['(?m)^\s*' name '\s*=\s*\[([^\]]*)\]\s*;'], 'tokens', 'once');
+    if isempty(body), return; end
+    lines = regexprep(strsplit(strrep(body{1}, char(13), ''), newline), '%.*$', '');   % 줄 끝 주석
+    matrixText = regexprep(strjoin(lines, newline), '\.\.\.[^\n]*\n', ' ');   % ... 다음 줄은 같은 행
+    values = str2num(['[' matrixText ']']); %#ok<ST2NM>  줄바꿈 = 행 구분 (MATLAB 문법)
+    if isnumeric(values) && ismatrix(values), M = values; end
 end
 
 
