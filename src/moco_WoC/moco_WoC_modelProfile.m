@@ -124,21 +124,26 @@ function P = gait2354Profile()
     P.effortControlLines = {
         '    c = model controls excluding AFO_r/AFO_l, weight 1: 54 muscle excitations'
         '        (DeGrooteFregly2016 after ModelProcessor ops; trunk is muscle-driven). No reserve or torque actuators.'};
-    % 좌표 value bound. 회전 [deg], 이름에 _r/_l이 없으면 같은 이름 또는 <이름>_r/<이름>_l 좌표.
-    % 2D와 같은 의미의 좌표(pelvis_tilt, hip_flexion, knee_angle, pelvis_ty)는 2D 범위를 쓰고,
-    % 3D 좌표는 full26 guess 범위를 포함하는 생리적 범위로 정했다. pelvis_tx는 시간/거리 bound.
+    % 좌표 value 상태의 최적화 hard bound (setStateInfo로 /value에 건다). 회전 [deg], 이름에 _r/_l이
+    % 없으면 같은 이름 또는 <이름>_r/<이름>_l 좌표 (hip/knee/ankle은 좌우 같은 값): 11행 -> 회전
+    % 좌표 16개. pelvis_list, hip_flexion, hip_adduction, knee_angle, ankle_angle, lumbar_bending,
+    % lumbar_rotation은 원본 최적화(predictsim_mtp)의 hard bound 값이고, pelvis_tilt,
+    % pelvis_rotation, hip_rotation, lumbar_extension은 이전 값 그대로다. pelvis_tx는 시간/거리 bound.
+    % 이 표는 모델 XML의 Coordinate range (gait2354는 모두 clamped=false라 최적화 bound가 아니며
+    % hip_flexion range는 +-120 deg)나 passive torque 식의 theta_lower/theta_upper
+    % (moco_WoC_gaitObjective spec.passive)와 별개이며, 그 값들은 바꾸지 않는다.
     P.coordinateBoundsDeg = {
         'pelvis_tilt',      [-20, 20]
-        'pelvis_list',      [-15, 15]
+        'pelvis_list',      [-25, 20]
         'pelvis_rotation',  [-20, 20]
-        'hip_flexion',      [-35, 75]
-        'hip_adduction',    [-20, 20]
+        'hip_flexion',      [-110, 121]
+        'hip_adduction',    [-40, 40]
         'hip_rotation',     [-30, 30]
-        'knee_angle',       [-90, 10]
-        'ankle_angle',      [-45, 30]
+        'knee_angle',       [-120, 10]
+        'ankle_angle',      [-80, 77]
         'lumbar_extension', [-30, 20]
-        'lumbar_bending',   [-15, 15]
-        'lumbar_rotation',  [-15, 15]};
+        'lumbar_bending',   [-25, 30]
+        'lumbar_rotation',  [-40, 40]};
     P.translationBounds = {     % [m]
         'pelvis_ty', [0.75, 1.25]
         'pelvis_tz', [-0.2, 0.2]};
