@@ -1,23 +1,20 @@
-function [model, profile] = moco_WoC_predictsimModel(source)
+function [model, profile] = moco_WoC_predictsimModel(modelPath, data)
 % Assemble the native OpenSim adaptation of predictsim_mtp Case 40.
-% source contains the local reference bundle and case40_moco_inputs.json.
-% The native adaptation uses OpenSim muscle paths and contact forces. The
-% original CasADi model also omits muscle moment at the toe coordinates.
+% modelPath is the Case 40 new_model_scaled_FK_contacts.osim, and data is
+% the decoded case40_moco_inputs.json. The native adaptation uses OpenSim
+% muscle paths and contact forces. The original CasADi model also omits
+% muscle moment at the toe coordinates.
 
     import org.opensim.modeling.*
 
-    modelPath = fullfile(source, 'OpenSimModel', 'new_model', 'Model', ...
-        'new_model_scaled_FK_contacts.osim');
-    inputsPath = fullfile(source, 'case40_moco_inputs.json');
-    if ~isfile(modelPath) || ~isfile(inputsPath)
-        error('moco_WoC_predictsimModel:MissingInputs', ...
-            'Expected the Case 40 model (%s) and metadata (%s).', modelPath, inputsPath);
+    if ~isfile(modelPath)
+        error('moco_WoC_predictsimModel:MissingModel', ...
+            'Expected the Case 40 model at %s.', modelPath);
     end
     geometryDir = fullfile(fileparts(modelPath), 'Geometry');
     if isfolder(geometryDir)
         ModelVisualizer.addDirToGeometrySearchPaths(geometryDir);
     end
-    data = jsondecode(fileread(inputsPath));
     coordinateNames = cellstr(string(data.coordinateNames(:)));
     muscleNames = cellstr(string(data.muscleNames(:)));
     armNames = cellstr(string(data.armCoordinateNames(:)));

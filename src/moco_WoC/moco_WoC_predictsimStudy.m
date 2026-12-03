@@ -1,5 +1,7 @@
 function [study, profile, goalNames] = moco_WoC_predictsimStudy(model, profile, data, options)
 % Configure a Moco half-stride problem using the local Case 40 inputs.
+% The initial guess is read from options.guessPath. If that file does not
+% exist, the Case 40 IK hot start in data is written there first.
     import org.opensim.modeling.*
 
     arm = ismember(data.coordinateNames, data.armCoordinateNames);
@@ -111,8 +113,11 @@ function [study, profile, goalNames] = moco_WoC_predictsimStudy(model, profile, 
     solver.set_optim_convergence_tolerance(options.tolerance);
     solver.set_optim_constraint_tolerance(options.tolerance);
     solver.set_optim_max_iterations(options.maxIterations);
-    guess = seedGuess(solver, profile, data);
-    solver.setGuess(guess);
+    if ~isfile(options.guessPath)
+        seedGuess(solver, profile, data).write(options.guessPath);
+        fprintf('Wrote the Case 40 IK hot start to %s\n', options.guessPath);
+    end
+    solver.setGuessFile(options.guessPath);
     profile.transcriptionScheme = 'legendre-gauss-radau-3';
     profile.negatedCoordinateNames = data.negatedCoordinateNames;
 end

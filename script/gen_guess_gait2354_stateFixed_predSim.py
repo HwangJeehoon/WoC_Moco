@@ -1,5 +1,9 @@
 """Reproduce the paper's MTP-on Case 40 using the local PredSim bundle.
 
+The model folder and the IK motion that builds the hot start (and the
+bounds) are copied from the bundle to models/ and inputs/ on first use, and
+main.py reads them from there.
+
 Pass --mtp-muscle-torque to add the toe muscle torque to the MTP joints, as
 in the native OpenSim model that Moco uses.
 """
@@ -12,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import struct
 import sys
 from tempfile import mkdtemp
@@ -23,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_BUNDLE = ROOT / "reference" / "predictsim_mtp_case40"
 RESULT_ROOT = ROOT / "results" / "predictsim_mtp"
 REQUIREMENTS = Path(__file__).with_name("requirements_predictsim_mtp.txt")
+MODEL_DIR = ROOT / "models" / "predictsim_mtp_case40"
+INITIAL_IK = ROOT / "inputs" / "IK_average_walking_HGC_mtp.mot"
+BUNDLE_MODEL_DIR = "OpenSimModel/new_model/Model"
+BUNDLE_IK = "OpenSimModel/templates/IK/IK_average_walking_HGC_mtp.mot"
 
 # Upstream Case 40 gives the MTP joints no muscle torque, although the toe
 # muscle polynomials span them. These edits of main.py add that torque to the
@@ -96,6 +105,33 @@ def reference_bundle():
     return REFERENCE_BUNDLE, changes
 
 
+def model_and_initial_condition(source):
+    """Copy the model folder and hot-start IK on first use; return changed copies."""
+    if not MODEL_DIR.exists():
+        shutil.copytree(source / BUNDLE_MODEL_DIR, MODEL_DIR)
+        print("Copied the Case 40 model folder to {}".format(MODEL_DIR), flush=True)
+    if not INITIAL_IK.exists():
+        shutil.copy2(source / BUNDLE_IK, INITIAL_IK)
+        print("Copied the Case 40 hot-start IK to {}".format(INITIAL_IK), flush=True)
+
+    # Later runs use the copies as they are. Report the ones that were edited.
+    manifest = json.loads((source / "bundle_manifest.json").read_text(encoding="utf-8"))["sha256"]
+    prefix = BUNDLE_MODEL_DIR + "/"
+    copies = {BUNDLE_IK: INITIAL_IK}
+    copies.update({name: MODEL_DIR / name[len(prefix):] for name in manifest
+                   if name.startswith(prefix) and "/Geometry/" not in name})
+    changed = []
+    for name, path in sorted(copies.items()):
+        if not path.is_file():
+            raise RuntimeError("Case 40 model file is missing: {}".format(path))
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest[name]:
+            changed.append(str(path.relative_to(ROOT)))
+    if changed:
+        print("These Case 40 inputs differ from the reference bundle: {}".format(
+            ", ".join(changed)), flush=True)
+    return changed
+
+
 def prepare_main(source, run_dir, mtp_muscle_torque):
     path = source / "main.py"
     text = path.read_text(encoding="utf-8")
@@ -110,9 +146,11 @@ def prepare_main(source, run_dir, mtp_muscle_torque):
         path.write_text(text, encoding="utf-8")
     tree = ast.parse(text, filename=str(path))
 
-    # Upstream selects its cases and output root in main.py. Keep the model,
-    # hot-start construction, objective, constraints and solver code intact.
-    replacements = {"cases": [CASE], "pathTrajectories": str(run_dir)}
+    # Upstream selects its cases, output root, model folder and hot-start IK
+    # in main.py. Keep the hot-start construction, objective, constraints and
+    # solver code intact.
+    replacements = {"cases": [CASE], "pathTrajectories": str(run_dir),
+                    "pathModelFolder": str(MODEL_DIR), "pathIK_walk": str(INITIAL_IK)}
     for assignment in ast.walk(tree):
         if isinstance(assignment, ast.Assign) and len(assignment.targets) == 1:
             target = assignment.targets[0]
@@ -176,6 +214,7 @@ def main(argv=None):
         raise RuntimeError("Install the compatible NumPy and pandas versions in {}".format(REQUIREMENTS))
 
     source, bundle_changes = reference_bundle()
+    input_changes = model_and_initial_condition(source)
     runs = RESULT_ROOT / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     label = "_Case40_mtpMuscle_" if args.mtp_muscle_torque else "_Case40_"
@@ -195,10 +234,14 @@ def main(argv=None):
         "versions": versions,
         "source": str(source),
         "bundle_changes": bundle_changes,
+        "model_folder": str(MODEL_DIR),
+        "initial_condition": str(INITIAL_IK),
+        "input_changes": input_changes,
     }
     report_path = run_dir / "reproduction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("predictsim_mtp Case {} ({})\nResults: {}".format(CASE, REVISION, run_dir), flush=True)
+    print("predictsim_mtp Case {} ({})\nModel: {}\nInitial condition: {}\nResults: {}".format(
+        CASE, REVISION, MODEL_DIR, INITIAL_IK, run_dir), flush=True)
 
     code = prepare_main(source, run_dir, args.mtp_muscle_torque)
     os.chdir(source)
