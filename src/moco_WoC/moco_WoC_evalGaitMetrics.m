@@ -41,6 +41,8 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
 %     gateThreshold : gate 중심 F0 [N]
 %     opts          : (선택) struct. .metabolics = false면 대사율 계산을 건너뛴다
 %                     (default true; 건너뛰면 대사 관련 필드는 NaN)
+%                     .profile = moco_WoC_modelProfile 결과 (근육 변환을 바꾼 profile 등).
+%                     없거나 비어 있으면 modelPath 이름의 기본 profile을 쓴다.
 %
 %   출력 m (struct): *_simpson은 Hermite-Simpson 격자(mesh+midpoint, 점 수
 %   2N+1)의 Simpson 가중치(Moco 적분과 같은 quadrature), *_trapz는 모든 점에
@@ -50,8 +52,10 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     import org.opensim.modeling.*
     if nargin < 6 || isempty(opts), opts = struct(); end
     computeMetabolics = ~isfield(opts, 'metabolics') || opts.metabolics;
+    profileIn = [];
+    if isfield(opts, 'profile'), profileIn = opts.profile; end
 
-    [~, model, profile] = moco_WoC_modelProcessor(modelPath);
+    [~, model, profile] = moco_WoC_modelProcessor(modelPath, profileIn);
     if computeMetabolics
         [~, metInfo] = moco_WoC_addMetabolics(model);
     end
@@ -100,6 +104,20 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     if computeMetabolics
         metabolics = Bhargava2004SmoothedMuscleMetabolics.safeDownCast( ...
             model.getComponent(metInfo.componentPath));
+        derivativeNames = traj.getDerivativeNames();
+        tendonColumns = [];
+        tendonPaths = {};
+        for j = 0:derivativeNames.size()-1
+            path = char(derivativeNames.get(j));
+            if endsWith(path, '/implicitderiv_normalized_tendon_force')
+                tendonPaths{end+1} = path; %#ok<AGROW>
+                tendonColumns(end+1) = j + 1; %#ok<AGROW>
+            end
+        end
+        if ~isempty(tendonColumns)
+            derivativeValues = traj.getDerivativesTrajectoryMat();
+            tendonRates = derivativeValues(:, tendonColumns);
+        end
     end
     for k = 0:n-1
         s = statesTraj.get(k);
@@ -120,6 +138,9 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
             % 모델 control 순서의 전체 control(궤적 값 + controller 값)을 넣고
             % 대사율 Output의 stage(Dynamics)까지 realize한다.
             model.setControls(s, Vector.createFromMat(U(k+1, :)'));
+            for j = 1:numel(tendonPaths)
+                model.setDiscreteVariableValue(s, tendonPaths{j}, tendonRates(k+1, j));
+            end
             model.realizeDynamics(s);
             controlMismatch = max(controlMismatch, ...
                 max(abs(model.getControls(s).getAsMat() - U(k+1, :)')));
@@ -138,10 +159,13 @@ function m = moco_WoC_evalGaitMetrics(modelPath, trajPath, impulseScale, gateSig
     actuatorNames = regexprep(ctrlNames, '^.*/', '');
     isAfo = ismember(actuatorNames, {'AFO_r', 'AFO_l'});
     isMuscle = endsWith(actuatorNames, {'_r', '_l'}) & ~isAfo;
+    if isfield(profile, 'armControlPaths')
+        isMuscle = isMuscle & ~ismember(ctrlNames, profile.armControlPaths);
+    end
     groups = struct('muscle', isMuscle, 'lumbar', strcmp(actuatorNames, 'lumbarAct'), ...
                     'afo', isAfo);
 
-    w = simpsonWeights(t);
+    [w, m.integration_method] = integrationWeights(t, profile);
     m.n_points = n;
     m.duration = t(end) - t(1);
     pelvisTx = traj.getStateMat([profile.pelvisCoordinatePath '/value']);
@@ -228,6 +252,33 @@ function g = gate(F, sigma, F0)
     g(pos) = 1 ./ (1 + exp(-x(pos)));
     e = exp(x(~pos));
     g(~pos) = e ./ (1 + e);
+end
+
+
+function [w, method] = integrationWeights(t, profile)
+% Keep the existing Simpson integration for the gait2354 workflow.
+    method = 'Simpson';
+    if isfield(profile, 'transcriptionScheme') && ...
+            strcmp(profile.transcriptionScheme, 'legendre-gauss-radau-3')
+        t = t(:);
+        fractions = [(4-sqrt(6))/10; (4+sqrt(6))/10; 1];
+        coefficients = [(16-sqrt(6))/36; (16+sqrt(6))/36; 1/9];
+        if numel(t) >= 4 && mod(numel(t)-1, 3) == 0
+            nodes = reshape(t(2:end), 3, []);
+            start = t(1:3:end-1)';
+            widths = nodes(3,:) - start;
+            if all(widths > 0) && max(abs((nodes-start)./widths - fractions), [], 'all') < 1e-6
+                w = [0; reshape(coefficients * widths, [], 1)];
+                method = 'Radau';
+                return;
+            end
+        end
+        dt = diff(t) / 2;
+        w = [dt; 0] + [0; dt];
+        method = 'Trapezoidal';
+        return;
+    end
+    w = simpsonWeights(t);
 end
 
 

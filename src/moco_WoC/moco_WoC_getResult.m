@@ -1,4 +1,4 @@
-function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
+function met = moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
 % moco_WoC_getResult
 %
 %   moco_WoC_loop에서 얻은 MocoTrajectory를 받아
@@ -16,6 +16,8 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
 %                                 확장 → full + half 파일 모두 저장 (default)
 %                   'modeAsym' - 결과가 이미 full stride
 %                                 → full 파일만 저장 (half 저장 없음)
+%       .profile   : (선택) moco_WoC_modelProfile 결과. GRF와 metabolic 모델을 이 profile의
+%                    근육 변환으로 만든다 (default: modelPath 이름의 기본 profile)
 %
 % modeSym 저장 파일:
 %   {prefix}_kinematics.sto      (full stride, createPeriodicTrajectory 결과)
@@ -43,6 +45,7 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
     modelPath = opts.modelPath;
     prefix    = getOpt(opts, 'prefix',    'moco_WoC_Solution');
     gaitMode  = getOpt(opts, 'gaitMode',  'modeSym');
+    profileIn = getOpt(opts, 'profile',   []);
 
     if ~exist(outputDir, 'dir')
         mkdir(outputDir);
@@ -55,7 +58,18 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
 
     if strcmpi(gaitMode, 'modeSym')
         % 반 걸음 → createPeriodicTrajectory → full stride
-        solution_full = opensimMoco.createPeriodicTrajectory(moco_WoC_Solution);
+        if isstruct(profileIn) && isfield(profileIn, 'negatedCoordinateNames')
+            addPatterns = StdVectorString();
+            addPatterns.add('.*pelvis_tx/value');
+            negatePatterns = StdVectorString();
+            for k = 1:numel(profileIn.negatedCoordinateNames)
+                negatePatterns.add(['.*/' profileIn.negatedCoordinateNames{k} '/.*']);
+            end
+            solution_full = opensimMoco.createPeriodicTrajectory( ...
+                moco_WoC_Solution, addPatterns, negatePatterns, StdVectorString());
+        else
+            solution_full = opensimMoco.createPeriodicTrajectory(moco_WoC_Solution);
+        end
         solution_half = moco_WoC_Solution;
 
         solution_full.write(kinStoPath);
@@ -76,7 +90,7 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
     %    최적화와 같은 근육 변환(moco_WoC_modelProcessor)과 같은 발별 접촉력 목록
     %    (moco_WoC_modelProfile: 2D heel/front, gait2354 s1-s6)을 쓴다.
     %----------------------------------------------------------
-    [~, model, profile] = moco_WoC_modelProcessor(modelPath);
+    [~, model, profile] = moco_WoC_modelProcessor(modelPath, profileIn);
     model.initSystem();
 
     % createExternalLoadsTableForGait는 접촉력 경로에 이름이 포함되는지로 고르므로,
@@ -104,7 +118,7 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
     %    control 적용, COM 변위/총질량 정규화를 moco_WoC_evalGaitMetrics로 쓴다.
     %    (gate 파라미터는 대사량과 무관하다.)
     %----------------------------------------------------------
-    met = moco_WoC_evalGaitMetrics(modelPath, kinStoPath, 1, 1.0, 5.0);
+    met = moco_WoC_evalGaitMetrics(modelPath, kinStoPath, 1, 1.0, 5.0, struct('profile', {profileIn}));
     t            = met.time;
     nRow         = numel(t);
     met_rate_W   = met.metabolic_rate;
@@ -132,7 +146,8 @@ function moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
     fprintf(fid, 'Distance(m)=%.4f\n',                    distance_m);
     fprintf(fid, 'Total metabolic energy(J)=%.4f\n',      total_energy_J);
     fprintf(fid, 'Avg metabolic rate(W)=%.4f\n',          avg_rate_W);
-    fprintf(fid, 'Total metabolic energy Simpson(J)=%.6f\n', met.metabolic_energy_simpson);
+    fprintf(fid, 'Total metabolic energy %s(J)=%.6f\n', ...
+        met.integration_method, met.metabolic_energy_simpson);
     fprintf(fid, 'COM displacement(m)=%.6f\n',            met.com_displacement);
     fprintf(fid, 'CoT(J/kg/m)=%.6f\n',                    met.CoT_simpson);
     fprintf(fid, 'CoT trapz(J/kg/m)=%.6f\n',              met.CoT_trapz);
