@@ -1,5 +1,6 @@
 #include "GaitObjectiveTerms.h"
 
+#include <OpenSim/Actuators/DeGrooteFregly2016Muscle.h>
 #include <OpenSim/Simulation/Model/Model.h>
 #include <OpenSim/Simulation/Model/Muscle.h>
 
@@ -19,6 +20,9 @@ void GaitObjectiveTerms::constructProperties() {
     constructProperty_coordinate_paths();
     constructProperty_acceleration_scales();
     constructProperty_passive_force_paths();
+    constructProperty_arm_coordinate_paths();
+    constructProperty_arm_acceleration_scales();
+    constructProperty_arm_actuator_paths();
 }
 
 void GaitObjectiveTerms::extendFinalizeFromProperties() {
@@ -65,6 +69,17 @@ void GaitObjectiveTerms::extendFinalizeFromProperties() {
     }
     OPENSIM_THROW_IF_FRMOBJ(getProperty_passive_force_paths().size() == 0,
             Exception, "passive_force_paths must not be empty.");
+    const int numArmCoordinates = getProperty_arm_coordinate_paths().size();
+    OPENSIM_THROW_IF_FRMOBJ(
+            getProperty_arm_acceleration_scales().size() != numArmCoordinates,
+            Exception,
+            "arm_acceleration_scales must have one value per arm coordinate.");
+    for (int i = 0; i < numArmCoordinates; ++i) {
+        const double scale = get_arm_acceleration_scales(i);
+        OPENSIM_THROW_IF_FRMOBJ(!std::isfinite(scale) || scale <= 0, Exception,
+                fmt::format("Arm coordinate '{}': acceleration scale must "
+                            "be positive.", get_arm_coordinate_paths(i)));
+    }
 }
 
 void GaitObjectiveTerms::extendConnectToModel(Model& model) {
@@ -96,6 +111,16 @@ void GaitObjectiveTerms::extendConnectToModel(Model& model) {
                 fmt::format("Force '{}' has no output 'force_magnitude'.",
                         get_passive_force_paths(i)));
         m_passiveForces.emplace_back(&force);
+    }
+    m_armCoordinates.clear();
+    for (int i = 0; i < getProperty_arm_coordinate_paths().size(); ++i) {
+        m_armCoordinates.emplace_back(
+                &model.getComponent<Coordinate>(get_arm_coordinate_paths(i)));
+    }
+    m_armActuators.clear();
+    for (int i = 0; i < getProperty_arm_actuator_paths().size(); ++i) {
+        m_armActuators.emplace_back(
+                &model.getComponent<ScalarActuator>(get_arm_actuator_paths(i)));
     }
 }
 
@@ -200,4 +225,53 @@ double GaitObjectiveTerms::calcPassiveTorqueTerm(const SimTK::State& s) const {
         sum += torque * torque;
     }
     return sum / (double)m_passiveForces.size();
+}
+
+double GaitObjectiveTerms::calcArmExcitationTerm(const SimTK::State& s) const {
+    if (m_armActuators.empty()) return 0;
+    double sum = 0;
+    for (const auto& actuator : m_armActuators) {
+        const double excitation = actuator->getControl(s);
+        sum += excitation * excitation;
+    }
+    return sum / (double)m_armActuators.size();
+}
+
+double GaitObjectiveTerms::calcActivationDerivativeTerm(
+        const SimTK::State& s) const {
+    const std::string activation = "activation";
+    double sum = 0;
+    for (const auto& muscle : m_muscles) {
+        const double scaled =
+                muscle->getStateVariableDerivativeValue(s, activation) / 100.0;
+        sum += scaled * scaled;
+    }
+    return sum / (double)m_muscles.size();
+}
+
+double GaitObjectiveTerms::calcTendonForceDerivativeTerm(
+        const SimTK::State& s) const {
+    double sum = 0;
+    for (const auto& muscle : m_muscles) {
+        const auto* dgf =
+                dynamic_cast<const DeGrooteFregly2016Muscle*>(&*muscle);
+        OPENSIM_THROW_IF_FRMOBJ(!dgf, Exception,
+                fmt::format("Normalized tendon-force derivative requires a "
+                            "DeGrooteFregly2016Muscle, got '{}'.",
+                        muscle->getAbsolutePathString()));
+        const double scaled = dgf->getNormalizedTendonForceDerivative(s) / 100.0;
+        sum += scaled * scaled;
+    }
+    return sum / (double)m_muscles.size();
+}
+
+double GaitObjectiveTerms::calcArmAccelerationTerm(const SimTK::State& s) const {
+    if (m_armCoordinates.empty()) return 0;
+    double sum = 0;
+    for (int i = 0; i < (int)m_armCoordinates.size(); ++i) {
+        const double scaled = m_armCoordinates[i]->getAccelerationValue(s) /
+                              get_arm_acceleration_scales(i);
+        sum += scaled * scaled;
+    }
+    return sum / (double)m_armCoordinates.size();
 }
