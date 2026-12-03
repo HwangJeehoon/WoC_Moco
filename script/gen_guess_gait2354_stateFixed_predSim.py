@@ -6,21 +6,47 @@ main.py reads them from there.
 
 Pass --mtp-muscle-torque to add the toe muscle torque to the MTP joints, as
 in the native OpenSim model that Moco uses.
+
+Cases: every row of MESH_TOLERANCE with every row of OBJECTIVE_WEIGHTS,
+mesh/tolerance in the outer loop (2 rows x 2 rows = 4 cases). Each case
+starts from the same model and hot start and saves to its own folder
+  results/predictsim_mtp/runs/<batch time>_Case40[_mtpMuscle]_<case>_m<mesh>_t<tol>_w<met>-<act>-<acc>-<pass>_<random>/
+If a case fails, the error goes to the summary and the next case runs.
+The summary is rewritten after every case:
+  results/predictsim_mtp/runs/<batch time>_Case40[_mtpMuscle]_summary.csv
 """
 
 import argparse
 import ast
+from contextlib import contextmanager
+import csv
 from datetime import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import sys
 from tempfile import mkdtemp
+import traceback
 
+
+# Cases = rows of MESH_TOLERANCE x rows of OBJECTIVE_WEIGHTS.
+# MESH_TOLERANCE row: [mesh intervals per half stride, tolerance]. The
+#   tolerance is used for both the IPOPT convergence (tol) and constraint
+#   (constr_viol_tol) tolerances. Case 40 uses [100, 1e-4].
+MESH_TOLERANCE = [[100, 1e-4]]
+# OBJECTIVE_WEIGHTS row: [metabolicRate activation jointAcceleration passiveTorque].
+#   Case 40 uses [500, 2000, 50000, 1000].
+OBJECTIVE_WEIGHTS = [[500, 2000, 50000, 1000]]
+ARM_EXCITATION_WEIGHT = 1e6     # Case 40 armExcitationTerm, same for every case
+REGULARIZATION_WEIGHT = 0.001   # Case 40 controls weight, same for every case
+WEIGHT_TERMS = ("metabolicEnergyRateTerm", "activationTerm",
+                "jointAccelerationTerm", "passiveTorqueTerm")
 
 REVISION = "302f006002b5196fb40b35709b231fc69583a985"
 CASE = "40"
@@ -82,6 +108,46 @@ MTP_MUSCLE_TORQUE_EDITS = (
 )
 
 
+def case_grid():
+    """Return (mesh, tolerance, weights) for every case, mesh/tolerance outer."""
+    if not MESH_TOLERANCE or not OBJECTIVE_WEIGHTS:
+        raise ValueError("MESH_TOLERANCE and OBJECTIVE_WEIGHTS need at least one row each")
+    for row in MESH_TOLERANCE:
+        if (len(row) != 2 or not math.isfinite(row[0]) or row[0] < 1 or row[0] != int(row[0])
+                or not math.isfinite(row[1]) or not row[1] > 0):
+            raise ValueError("MESH_TOLERANCE rows must be [mesh intervals, tolerance] "
+                             "with a positive integer mesh and a positive finite tolerance")
+    for row in OBJECTIVE_WEIGHTS:
+        if len(row) != len(WEIGHT_TERMS) or not all(math.isfinite(w) and w >= 0 for w in row):
+            raise ValueError("OBJECTIVE_WEIGHTS rows must be [metabolicRate activation "
+                             "jointAcceleration passiveTorque] of finite non-negative values")
+    return [(int(mesh), float(tolerance), [float(w) for w in weights])
+            for mesh, tolerance in MESH_TOLERANCE for weights in OBJECTIVE_WEIGHTS]
+
+
+def format_tolerance(tolerance):
+    """1e-04 or 1.5e-05, used in folder names and messages."""
+    return re.sub(r"\.?0+e", "e", "{:.6e}".format(tolerance))
+
+
+@contextmanager
+def ipopt_constraint_tolerance(casadi, tolerance):
+    """Give IPOPT constr_viol_tol = tolerance; upstream sets only ipopt.tol."""
+    nlpsol = casadi.nlpsol
+
+    def nlpsol_with_constraint_tolerance(name, solver, problem, options=None, *rest):
+        options = dict(options or {})
+        if solver == "ipopt":
+            options["ipopt.constr_viol_tol"] = tolerance
+        return nlpsol(name, solver, problem, options, *rest)
+
+    casadi.nlpsol = nlpsol_with_constraint_tolerance
+    try:
+        yield
+    finally:
+        casadi.nlpsol = nlpsol
+
+
 def reference_bundle():
     manifest_path = REFERENCE_BUNDLE / "bundle_manifest.json"
     if not manifest_path.is_file():
@@ -132,7 +198,7 @@ def model_and_initial_condition(source):
     return changed
 
 
-def prepare_main(source, run_dir, mtp_muscle_torque):
+def prepare_main(source, run_dir, mtp_muscle_torque, case_settings):
     path = source / "main.py"
     text = path.read_text(encoding="utf-8")
     if mtp_muscle_torque:
@@ -146,10 +212,11 @@ def prepare_main(source, run_dir, mtp_muscle_torque):
         path.write_text(text, encoding="utf-8")
     tree = ast.parse(text, filename=str(path))
 
-    # Upstream selects its cases, output root, model folder and hot-start IK
-    # in main.py. Keep the hot-start construction, objective, constraints and
-    # solver code intact.
-    replacements = {"cases": [CASE], "pathTrajectories": str(run_dir),
+    # Upstream selects its cases, case settings, output root, model folder
+    # and hot-start IK in main.py. Keep the hot-start construction,
+    # objective, constraints and solver code intact.
+    replacements = {"cases": [CASE], "settings": {CASE: case_settings},
+                    "pathTrajectories": str(run_dir),
                     "pathModelFolder": str(MODEL_DIR), "pathIK_walk": str(INITIAL_IK)}
     for assignment in ast.walk(tree):
         if isinstance(assignment, ast.Assign) and len(assignment.targets) == 1:
@@ -213,12 +280,18 @@ def main(argv=None):
     if not hasattr(np, "alltrue") or not hasattr(pandas.DataFrame, "append"):
         raise RuntimeError("Install the compatible NumPy and pandas versions in {}".format(REQUIREMENTS))
 
+    cases = case_grid()
     source, bundle_changes = reference_bundle()
     input_changes = model_and_initial_condition(source)
+    sys.path.insert(0, str(source))
+    sys.dont_write_bytecode = True
+    from settings import getSettings
+    upstream_settings = getSettings()[CASE]
     runs = RESULT_ROOT / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     label = "_Case40_mtpMuscle_" if args.mtp_muscle_torque else "_Case40_"
-    run_dir = Path(mkdtemp(dir=runs, prefix=datetime.now().strftime("%Y%m%d_%H%M%S") + label))
+    batch = datetime.now().strftime("%Y%m%d_%H%M%S")
+    summary_path = runs / (batch + label + "summary.csv")
     versions = {
         "python": platform.python_version(),
         "casadi": casadi.__version__,
@@ -227,27 +300,90 @@ def main(argv=None):
         "scipy": scipy.__version__,
         "matplotlib": matplotlib.__version__,
     }
-    report = {
-        "revision": REVISION,
-        "case": CASE,
-        "mtp_muscle_torque": args.mtp_muscle_torque,
-        "versions": versions,
-        "source": str(source),
-        "bundle_changes": bundle_changes,
-        "model_folder": str(MODEL_DIR),
-        "initial_condition": str(INITIAL_IK),
-        "input_changes": input_changes,
-    }
+    print("predictsim_mtp Case {} ({}): {} mesh/tolerance x {} weight sets = {} cases".format(
+        CASE, REVISION, len(MESH_TOLERANCE), len(OBJECTIVE_WEIGHTS), len(cases)), flush=True)
+    for k, (mesh, tolerance, weights) in enumerate(cases, 1):
+        print("  case {}: mesh {}, tolerance {}, weights {}".format(
+            k, mesh, format_tolerance(tolerance), weights), flush=True)
+    print("Model: {}\nInitial condition: {}\nSummary: {}".format(
+        MODEL_DIR, INITIAL_IK, summary_path), flush=True)
+
+    os.chdir(source)
+    rows = []
+    for k, (mesh, tolerance, weights) in enumerate(cases, 1):
+        tag = "m{}_t{}_w{}".format(mesh, format_tolerance(tolerance),
+                                   "-".join("{:g}".format(w) for w in weights))
+        print("\n===== case {}/{}: mesh {}, tolerance {} (convergence = constraint), "
+              "weights {} =====".format(k, len(cases), mesh, format_tolerance(tolerance), weights),
+              flush=True)
+        # Upstream reads tol as the exponent of its IPOPT tolerance 10**(-tol).
+        case_settings = dict(upstream_settings, N=mesh, tol=round(-math.log10(tolerance), 12),
+                             armExcitationTerm=ARM_EXCITATION_WEIGHT,
+                             controls=REGULARIZATION_WEIGHT)
+        case_settings.update(zip(WEIGHT_TERMS, weights))
+        run_dir = Path(mkdtemp(dir=runs, prefix="{}{}{:02d}_{}_".format(batch, label, k, tag)))
+        print("Results: {}".format(run_dir), flush=True)
+        row = {"case": k, "mesh_intervals": mesh, "tolerance": tolerance}
+        row.update(("w_" + term, w) for term, w in zip(WEIGHT_TERMS, weights))
+        row.update(run_dir=str(run_dir), solver_status="", success=False, iterations="",
+                   objective="", cot_j_per_kg_m="", stride_length_m="", error="")
+        report = {
+            "revision": REVISION,
+            "case": CASE,
+            "mtp_muscle_torque": args.mtp_muscle_torque,
+            "batch": batch,
+            "batch_case": k,
+            "batch_cases": len(cases),
+            "batch_summary": str(summary_path),
+            "mesh_intervals": mesh,
+            "convergence_tolerance": tolerance,
+            "constraint_tolerance": tolerance,
+            "objective_weights": dict(zip(WEIGHT_TERMS, weights)),
+            "settings": case_settings,
+            "versions": versions,
+            "source": str(source),
+            "bundle_changes": bundle_changes,
+            "model_folder": str(MODEL_DIR),
+            "initial_condition": str(INITIAL_IK),
+            "input_changes": input_changes,
+        }
+        try:
+            reproduced = run_case(casadi, np, source, run_dir, args.mtp_muscle_torque,
+                                  case_settings, tolerance, report)
+            row.update((name, reproduced[name]) for name in (
+                "solver_status", "success", "iterations", "objective",
+                "cot_j_per_kg_m", "stride_length_m"))
+        except Exception as error:
+            traceback.print_exc()
+            row["error"] = "{}: {}".format(type(error).__name__, " ".join(str(error).split()))
+            stats_path = run_dir / ("Case_" + CASE) / "stats.npy"
+            if stats_path.is_file():
+                stats = np.load(stats_path, allow_pickle=True).item()
+                row.update(solver_status=stats["return_status"], success=bool(stats["success"]),
+                           iterations=int(stats["iter_count"]))
+        rows.append(row)
+        with summary_path.open("w", newline="", encoding="utf-8") as summary:
+            writer = csv.DictWriter(summary, fieldnames=list(row))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    print("\nSummary: {}".format(summary_path), flush=True)
+    for row in rows:
+        print("  case {case}: {solver_status} success={success} iterations={iterations} "
+              "objective={objective} CoT={cot_j_per_kg_m} {error}".format(**row), flush=True)
+    failed = [row["case"] for row in rows if not row["success"] or row["error"]]
+    if failed:
+        raise RuntimeError("Cases {} did not converge or failed. See {}".format(
+            failed, summary_path))
+
+
+def run_case(casadi, np, source, run_dir, mtp_muscle_torque, case_settings, tolerance, report):
+    """Solve one case in run_dir and return the reproduced Case 40 metrics."""
     report_path = run_dir / "reproduction.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("predictsim_mtp Case {} ({})\nModel: {}\nInitial condition: {}\nResults: {}".format(
-        CASE, REVISION, MODEL_DIR, INITIAL_IK, run_dir), flush=True)
-
-    code = prepare_main(source, run_dir, args.mtp_muscle_torque)
-    os.chdir(source)
-    sys.path.insert(0, str(source))
-    sys.dont_write_bytecode = True
-    exec(code, {"__name__": "__main__", "__file__": str(source / "main.py")})
+    code = prepare_main(source, run_dir, mtp_muscle_torque, case_settings)
+    with ipopt_constraint_tolerance(casadi, tolerance):
+        exec(code, {"__name__": "__main__", "__file__": str(source / "main.py")})
 
     case_dir = run_dir / ("Case_" + CASE)
     for name in ("motion.mot", "GRF.mot", "w_opt.npy", "stats.npy"):
@@ -255,8 +391,7 @@ def main(argv=None):
             raise RuntimeError("Case 40 did not write {}".format(case_dir / name))
     report["comparison"] = compare_result(np, source, run_dir)
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    if not report["comparison"]["reproduced"]["success"]:
-        raise RuntimeError("Case 40 did not converge. Inspect the results at {}".format(run_dir))
+    return report["comparison"]["reproduced"]
 
 
 if __name__ == "__main__":
