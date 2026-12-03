@@ -1,4 +1,5 @@
 results/
+/reference/predictsim_mtp_case40/
 *.log
 *.asv
 subresults/
