@@ -55,14 +55,14 @@ Logger.setLevelString('error');
 % 실행 case = meshTolerance의 행 x objectiveWeights의 행 (모든 조합, 아래 값은 2 x 2 = 4 case).
 % mesh/tolerance: 한 행 = [mesh 구간 수 (한 보행주기), tolerance]. tolerance는 convergence와
 %   constraint tolerance에 같은 값으로 쓴다. G run 격자는 [50 1e-4].
-meshTolerance = [50 1e-4; 75 1e-5];
+meshTolerance = [50 1e-4; 100 1e-4; 50 1e-5;];
 % 4항 목적함수 weight: 한 행 = [metabolicRate activation jointAcceleration passiveTorque]
 %   (run_stateFixed_gait2354.m과 같은 정의, 기본값은 predictsim_mtp settings.py의 [500 2000 50000 1000])
 %   metabolicRate     : sum Edot^2 / (N_muscle * mass)
 %   activation        : mean a^2
 %   jointAcceleration : mean (qdd / scale)^2, 19 좌표
 %   passiveTorque     : mean tau_pass^2, passive torque 13개
-objectiveWeights = [500 2000 0 1000; 500 2000 1000 1000];
+objectiveWeights = [500 2000 0 1000; 500 2000 50000 1000];
 guessSpeed = 1.33;              % pelvis 평균속도 [m/s] (predictsim_mtp 논문 값)
 phaseTimeBounds = [0.5, 1.6];   % 한 보행주기 시간 bound [s] (run_stateFixed S1 timeBound [0.25 0.8] x2)
 warmStartPath = fullfile(thisScriptDir, '..', 'inputs', 'guess_init_gait2354_stateFixed_track.sto');
