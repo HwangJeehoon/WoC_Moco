@@ -106,6 +106,7 @@ for k = 1:nCases
         fprintf('Model: %s\nGuess: %s\nResults: %s\n', osimPath, guessPath, resultDir);
 
         predsim_syncSubjectFiles(paths, S.subject.name);
+        predsim_buildExternalFunction(S, osimPath);
         predsim_runJRange(S, osimPath, fullfile(summaryDir, 'code'));
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']), ...
             gateSigma, gateThreshold);

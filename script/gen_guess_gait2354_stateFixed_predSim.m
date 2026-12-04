@@ -132,6 +132,7 @@ function row = runCase(C, k, meshIntervals, tolerance, w)
         fprintf('Model: %s\nResults: %s\n', osimPath, resultDir);
 
         predsim_syncSubjectFiles(C.paths, S.subject.name);
+        predsim_buildExternalFunction(S, osimPath);
         runPredSim(S, osimPath);
         predsim_syncSubjectFiles(C.paths, S.subject.name);
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']));
