@@ -1,5 +1,5 @@
 % Solve predictsim_mtp Case 40 in PredSim (MATLAB + CasADi) and keep each
-% solution as an initial guess for run_stateFixed_gait2354_predSim.m.
+% solution as an initial guess for run_stateFixed_gait2392_predSim.m.
 % PredSim's Falisse_et_al_2022 model and settings are matched to Case 40 by
 % predsim_case40Settings (mesh, tolerance, weights, MTP, hot start, bounds).
 % PredSim still builds its own external function (opensimAD), muscle
@@ -18,7 +18,7 @@
 % The summary is rewritten after every case:
 %   <resultsRoot>/<resultIndex>_case40_predsim_summary/<batch time>/summary.csv
 % To use a solution as the state-fixed guess, copy its case40.mot to
-%   inputs/guess_init_gait2354_stateFixed_predSim.mot
+%   inputs/guess_init_gait2392_stateFixed_predSim.mot
 % The first run generates the external function with opensimAD (needs
 % Visual Studio C++ and CMake) and fits the muscle geometry. Both are copied
 % to models/predsim_Falisse_et_al_2022; commit them so that later runs and

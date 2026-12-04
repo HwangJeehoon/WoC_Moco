@@ -2,8 +2,9 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
         armExcitationWeight, regularizationWeight, mtpMuscleTorque)
 % PredSim settings for predictsim_mtp Case 40 (Falisse et al. 2022 MTP model,
 % 1.33 m/s, half gait cycle), matched to Case 40 where PredSim allows it:
-%   model      PredSim Falisse_et_al_2022.osim (the Case 40 model with the
-%              locked forearms welded, as opensimAD requires)
+%   model      PredSim Falisse_et_al_2022.osim (gait2392-based, 92 muscles,
+%              MTP joints; the Case 40 model with the locked forearms
+%              welded, as opensimAD requires)
 %   mesh, tol  half gait cycle with left-right symmetry, meshIntervals per
 %              half gait cycle; IPOPT tol = constr_viol_tol = tolerance
 %   weights    w = [metabolicRate activation jointAcceleration passiveTorque],

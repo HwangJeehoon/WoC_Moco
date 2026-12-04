@@ -1,4 +1,4 @@
-% run_stateFixed_gait2354_predSim.m
+% run_stateFixed_gait2392_predSim.m
 %
 % PredSim (MATLAB + CasADi) version of the minEnergySpeedFixed run of
 % run_stateFixed_gait2354.m with the J range constraint:
@@ -7,16 +7,17 @@
 %   J = gated propulsive impulse of both feet over one gait cycle
 %     = int [Fx_r g(Fx_r) + Fx_l g(Fx_l)] dt,  g(F) = 1 / (1 + exp(-(F - F0)/sigma)),
 %   the same J as run_stateFixed_gait2354.m (Fx: forward GRF on each foot).
-% Model and other settings: PredSim Falisse_et_al_2022 matched to
-% predictsim_mtp Case 40 (predsim_case40Settings), half gait cycle with
-% left-right symmetry, so the constraint applies 2x the half-cycle impulse.
+% Model and other settings: PredSim Falisse_et_al_2022 (gait2392-based,
+% 92 muscles, with MTP joints) matched to predictsim_mtp Case 40
+% (predsim_case40Settings), half gait cycle with left-right symmetry, so
+% the constraint applies 2x the half-cycle impulse.
 % The constraint is added by predsim_runJRange to copies of PredSim's
 % run_pred_sim.m and OCP_formulation.m (PredSim itself is not modified).
-% Initial guess: inputs/guess_init_gait2354_stateFixed_predSim.mot, a full
+% Initial guess: inputs/guess_init_gait2392_stateFixed_predSim.mot, a full
 %   gait cycle .mot in the OpenSim 4 header (nRows, nColumns, inDegrees) that
 %   PredSim reads; PredSim takes only the joint angles, here of the first half.
 %   It now holds the converged predictsim_mtp Case 40 (MTP muscle torque)
-%   motion.mot; the case40.mot of a gen_guess_gait2354_stateFixed_predSim.m
+%   motion.mot; the case40.mot of a gen_guess_gait2392_stateFixed_predSim.m
 %   result can replace it as is.
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
 %   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>/
@@ -47,13 +48,13 @@ propulsionTol = 1e-2;            % J check tolerance [N*s]
 meshIntervals = 100;             % mesh intervals per half gait cycle
 tolerance = 1e-4;                % IPOPT tol = constr_viol_tol
 mtpMuscleTorque = false;         % true adds the toe muscle torque to the MTP joints
-guessPath = fullfile(repoRoot, 'inputs', 'guess_init_gait2354_stateFixed_predSim.mot');
+guessPath = fullfile(repoRoot, 'inputs', 'guess_init_gait2392_stateFixed_predSim.mot');
 resultsRoot = fullfile(repoRoot, 'results');
 Index = 'PT';                    % Result folder prefix
 
 if ~isfile(guessPath)
     error('StateFixedPredSim:NoGuess', ['%s is missing. Copy case40.mot from a ', ...
-        'gen_guess_gait2354_stateFixed_predSim.m result folder to this name.'], guessPath);
+        'gen_guess_gait2392_stateFixed_predSim.m result folder to this name.'], guessPath);
 end
 if size(J_bounds, 2) ~= 2 || any(~isfinite(J_bounds(:))) || any(J_bounds(:, 1) > J_bounds(:, 2))
     error('StateFixedPredSim:JBounds', 'J_bounds must stack finite [lower upper] rows.');
