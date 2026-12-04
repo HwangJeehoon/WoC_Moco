@@ -16,6 +16,9 @@ function predsim_runJRange(S, osimPath, codeDir)
 % interval, so that no constraint row spans the whole gait cycle.
 % R.WoC.propulsiveImpulse and R.WoC.gateTime in the result file hold I and T
 % of the solution, evaluated with that quadrature.
+% The initial guess from a .mot file keeps its stride and gets the final
+% time stride / S.misc.forward_velocity, with its joint velocities and
+% accelerations scaled to that duration.
 % PredSim itself stays unmodified: run_pred_sim.m and OCP/OCP_formulation.m
 % are copied to codeDir with the edits below (each must match exactly once)
 % and the copies are run.
@@ -31,6 +34,28 @@ function predsim_runJRange(S, osimPath, codeDir)
     ocpEdits = {
         'function [] = OCP_formulation(S,model_info,f_casadi)', ...
         'function [] = OCP_formulation_jrange(S,model_info,f_casadi)'
+        '    guess = getGuess_DI_opti(S,model_info,scaling,d);', ...
+        strjoin({'    guess = getGuess_DI_opti(S,model_info,scaling,d);'
+            '    % WoC: keep the stride of the IG file and start from the final time'
+            '    % stride / S.misc.forward_velocity, so that the guess meets the speed constraint.'
+            '    % getGuess_DI_opti takes the final time from a speed table made for a'
+            '    % half gait cycle, while Qdots and Qdotdots come from the time axis of'
+            '    % the file: they scale with the new duration (r and r^2).'
+            '    WoC_IG = getIK(S.solver.IG_selection,model_info);'
+            '    WoC_nIG = round(size(WoC_IG.allfilt,1)*(50 + 50*strcmp(S.misc.gaitmotion_type,''FullGaitCycle''))/S.solver.IG_selection_gaitCyclePercent);'
+            '    WoC_tIG = N*(WoC_IG.time(WoC_nIG) - WoC_IG.time(1))/(N-1); % duration of the guess on the file time axis'
+            '    WoC_bf = model_info.ExtFunIO.jointi.base_forward;'
+            '    WoC_stride = (guess.Qs(end,WoC_bf) - guess.Qs(1,WoC_bf))*scaling.Qs(WoC_bf);'
+            '    WoC_tf0 = guess.tf;'
+            '    guess.tf = WoC_stride/S.misc.forward_velocity;'
+            '    WoC_r = WoC_tIG/guess.tf;'
+            '    guess.Qdots = WoC_r*guess.Qdots;'
+            '    guess.Qdots_col = WoC_r*guess.Qdots_col;'
+            '    guess.Qdotdots = WoC_r^2*guess.Qdotdots;'
+            '    guess.Qdotdots_col = WoC_r^2*guess.Qdotdots_col;'
+            '    fprintf([''WoC guess: final time %.4f s (stride %.4f m / %.4g m/s; PredSim table %.4f s), '', ...'
+            '        ''velocities x%.4f from the file duration %.4f s\n''], guess.tf, WoC_stride, ...'
+            '        S.misc.forward_velocity, WoC_tf0, WoC_r, WoC_tIG);'}, newline)
         'J           = 0; % Initialize cost function', ...
         strjoin({'J           = 0; % Initialize cost function'
             'Jprop       = 0; % WoC: gated propulsive impulse'

@@ -10,7 +10,7 @@
 % mesh/tolerance in the outer loop (2 rows x 2 rows = 4 cases). Each case
 % saves to its own folder
 %   <resultsRoot>/<resultIndex><number>_case40_predsim_<batch time>_m<mesh>_t<tol>_w<met>-<act>-<acc>-<pass>/
-%     case40.mat (PredSim R and stats), case40.mot (full gait cycle kinematics)
+%     case40.mat (PredSim R and stats), case40.mot (two gait cycles of kinematics)
 % If a case fails, the error goes to the summary and the next case runs.
 % To stop: delete script/delete_this_to_stop_optimization_<batch time>.txt.
 % IPOPT stops at its next iteration (SolverStatus User_Requested_Stop),
@@ -18,7 +18,9 @@
 % The summary is rewritten after every case:
 %   <resultsRoot>/<resultIndex>_case40_predsim_summary/<batch time>/summary.csv
 % To use a solution as the state-fixed guess, copy its case40.mot to
-%   inputs/guess_init_gait2392_stateFixed_predSim.mot
+%   inputs/guess_init_gait2392_stateFixed_predSim.mot and set
+%   guessCyclePercent = 200 in run_stateFixed_gait2392_predSim.m (case40.mot
+%   holds two gait cycles). Use a converged solution (Success in the summary).
 % The first run generates the external function with opensimAD (needs
 % Visual Studio C++ and CMake) and fits the muscle geometry. Both are copied
 % to models/predsim_Falisse_et_al_2022; commit them so that later runs and

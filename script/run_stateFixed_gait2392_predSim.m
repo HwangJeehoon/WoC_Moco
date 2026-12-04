@@ -15,12 +15,15 @@
 % Case 40 half-cycle final time bounds.
 % The constraint is added by predsim_runJRange to copies of PredSim's
 % run_pred_sim.m and OCP_formulation.m (PredSim itself is not modified).
-% Initial guess: inputs/guess_init_gait2392_stateFixed_predSim.mot, a full
-%   gait cycle .mot in the OpenSim 4 header (nRows, nColumns, inDegrees) that
-%   PredSim reads; PredSim takes only the joint angles.
+% Initial guess: inputs/guess_init_gait2392_stateFixed_predSim.mot, a .mot
+%   in the OpenSim 4 header (nRows, nColumns, inDegrees) that PredSim reads;
+%   PredSim takes only the joint angles, of the first gait cycle.
 %   It now holds the converged predictsim_mtp Case 40 (MTP muscle torque)
-%   motion.mot; the case40.mot of a gen_guess_gait2392_stateFixed_predSim.m
-%   result can replace it as is.
+%   motion.mot, one gait cycle (guessCyclePercent = 100). The case40.mot of
+%   a gen_guess_gait2392_stateFixed_predSim.m result can replace it, but
+%   PredSim writes two gait cycles there: set guessCyclePercent = 200.
+%   predsim_runJRange keeps the stride of the guess and starts from the
+%   final time stride / v0, with the joint velocities scaled to match.
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
 %   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>[_mpf]/
 %     stateFixed.mat (PredSim R and stats), stateFixed.mot  (_mpf: meanForce)
@@ -66,11 +69,17 @@ gateThreshold = 5.0;             % propulsion gate center F0 [N]
 propulsionTol = 1e-2;            % J check tolerance [N*s or N]
 mtpMuscleTorque = true;         % true adds the toe muscle torque to the MTP joints
 guessPath = fullfile(repoRoot, 'inputs', 'guess_init_gait2392_stateFixed_predSim.mot');
+guessCyclePercent = 100;         % gait cycle percent in guessPath: 100 one cycle, 200 a PredSim .mot (two cycles)
 resultsRoot = fullfile(repoRoot, 'results');
 
 if ~isfile(guessPath)
     error('StateFixedPredSim:NoGuess', ['%s is missing. Copy case40.mot from a ', ...
-        'gen_guess_gait2392_stateFixed_predSim.m result folder to this name.'], guessPath);
+        'gen_guess_gait2392_stateFixed_predSim.m result folder to this name and set ', ...
+        'guessCyclePercent = 200.'], guessPath);
+end
+if ~isscalar(guessCyclePercent) || ~isfinite(guessCyclePercent) || guessCyclePercent < 100
+    error('StateFixedPredSim:GuessCycle', ['guessCyclePercent must be 100 or more: the guess ', ...
+        'has to hold a full gait cycle.']);
 end
 if size(J_bounds, 2) ~= 2 || any(~isfinite(J_bounds(:))) || any(J_bounds(:, 1) > J_bounds(:, 2))
     error('StateFixedPredSim:JBounds', 'J_bounds must stack finite [lower upper] rows.');
@@ -139,7 +148,7 @@ for k = 1:nCases
         S.bounds.t_final.lower = 2 * S.bounds.t_final.lower;
         S.misc.forward_velocity = v0;
         S.solver.IG_selection = guessPath;
-        S.solver.IG_selection_gaitCyclePercent = 100;
+        S.solver.IG_selection_gaitCyclePercent = guessCyclePercent;
         S.WoC = struct('metric', propulsionMetric, 'J_bounds', bounds, 'gateSigma', gateSigma, ...
             'gateThreshold', gateThreshold, 'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
         S.misc.save_folder = resultDir;
