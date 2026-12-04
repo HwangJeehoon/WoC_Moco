@@ -47,6 +47,7 @@ function predsim_runJRange(S, osimPath, codeDir)
         fullfile(codeDir, 'OCP_formulation_jrange.m'), ocpEdits);
     addpath(codeDir);
     rehash;
+    org.opensim.modeling.Logger.setLevelString('off');   % as runPredSim does
     run_pred_sim_jrange(S, osimPath);
 end
 

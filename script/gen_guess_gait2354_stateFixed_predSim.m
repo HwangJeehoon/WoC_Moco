@@ -132,7 +132,7 @@ function row = runCase(C, k, meshIntervals, tolerance, w)
         fprintf('Model: %s\nResults: %s\n', osimPath, resultDir);
 
         predsim_syncSubjectFiles(C.paths, S.subject.name);
-        run_pred_sim(S, osimPath);
+        runPredSim(S, osimPath);
         predsim_syncSubjectFiles(C.paths, S.subject.name);
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']));
         fprintf('%s, %d iterations, J = %.8g, CoT = %.5g J/kg/m\n', row.SolverStatus, ...

@@ -23,6 +23,8 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
     S.subject.set_damping_coefficient_selected_dofs = {'mtp_angle', 1.9};
     S.misc.gaitmotion_type = 'HalfGaitCycle';
 
+    % run_pred_sim reads this field; runPredSim would otherwise fill it.
+    S.solver.CasADi_path = paths.casadi;
     S.solver.N_meshes = meshIntervals;
     S.solver.tol_ipopt = -log10(tolerance);
     S.solver.constr_viol_tol_ipopt = -log10(tolerance);
