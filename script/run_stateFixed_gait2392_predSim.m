@@ -3,29 +3,33 @@
 % PredSim (MATLAB + CasADi) version of the minEnergySpeedFixed run of
 % run_stateFixed_gait2354.m with the J range constraint:
 %   minimize the 4-term objective (objectiveWeights, the PredSim cost) at a
-%   fixed average speed v0, subject to J_bounds(1) <= J <= J_bounds(2),
-%   J = gated propulsive impulse of both feet over one gait cycle
-%     = int [Fx_r g(Fx_r) + Fx_l g(Fx_l)] dt,  g(F) = 1 / (1 + exp(-(F - F0)/sigma)),
-%   the same J as run_stateFixed_gait2354.m (Fx: forward GRF on each foot).
+%   fixed average speed v0, subject to J_bounds(1) <= J <= J_bounds(2), over
+%   one full gait cycle (no left-right symmetry), as run_stateFixed_gait2354.m:
+%   propulsionMetric 'impulse':   J = I = int [Fx_r g(Fx_r) + Fx_l g(Fx_l)] dt  [N*s]
+%   propulsionMetric 'meanForce': J = I / T, T = int [g(Fx_r) + g(Fx_l)] dt     [N]
+%   g(F) = 1 / (1 + exp(-(F - F0)/sigma)), Fx: forward GRF on each foot,
+%   the same J as run_stateFixed_gait2354.m.
 % Model and other settings: PredSim Falisse_et_al_2022 (gait2392-based,
 % 92 muscles, with MTP joints) matched to predictsim_mtp Case 40
-% (predsim_case40Settings), half gait cycle with left-right symmetry, so
-% the constraint applies 2x the half-cycle impulse.
+% (predsim_case40Settings), except that the full gait cycle doubles the
+% Case 40 half-cycle final time bounds.
 % The constraint is added by predsim_runJRange to copies of PredSim's
 % run_pred_sim.m and OCP_formulation.m (PredSim itself is not modified).
 % Initial guess: inputs/guess_init_gait2392_stateFixed_predSim.mot, a full
 %   gait cycle .mot in the OpenSim 4 header (nRows, nColumns, inDegrees) that
-%   PredSim reads; PredSim takes only the joint angles, here of the first half.
+%   PredSim reads; PredSim takes only the joint angles.
 %   It now holds the converged predictsim_mtp Case 40 (MTP muscle torque)
 %   motion.mot; the case40.mot of a gen_guess_gait2392_stateFixed_predSim.m
 %   result can replace it as is.
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
-%   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>/
-%     stateFixed.mat (PredSim R and stats), stateFixed.mot
+%   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>[_mpf]/
+%     stateFixed.mat (PredSim R and stats), stateFixed.mot  (_mpf: meanForce)
 % The summary is rewritten after every case:
 %   <resultsRoot>/<Index>_stateFixed_predsim_summary/<batch time>/summary.csv
-% PropulsionActual is J recomputed with the trapezoidal rule on the
-% reconstructed gait cycle; PropulsionPass checks it against J_bounds within propulsionTol.
+% PropulsiveImpulse_Ns (I) and MeanPropulsiveForce_N (I / T) are those of the
+% solution, with the quadrature of the constraint; PropulsionActual is the
+% one propulsionMetric constrains, and PropulsionPass checks it against
+% J_bounds within propulsionTol.
 % To stop: delete script/delete_this_to_stop_optimization_<batch time>.txt.
 % IPOPT stops at its next iteration (SolverStatus User_Requested_Stop),
 % PredSim saves that iterate, and the remaining cases are skipped.
@@ -39,18 +43,19 @@ paths = predsim_setup();
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % Result folder prefix
-Index = 'PT';                   
+Index = 'PS';                   
 
 % 4-term objective weights [metabolicRate activation jointAcceleration passiveTorque]
-objectiveWeights = [500 2000 50000 1000];
+objectiveWeights = [500 2000 50000 1000]; % init guess [500 2000 50000 1000]
 
 % simulation setup
-meshIntervals = 100;             % mesh intervals per half gait cycle
-tolerance = 1e-4;                % IPOPT tol = constr_viol_tol
+meshIntervals = 100;             % mesh intervals per full gait cycle
+tolerance = 1e-4;                % IPOPT tol
 
 % stateFixed setup
-v0_list = [1.2, 1.4];            % fixed average speed targets [m/s]
-J_bounds = [30 50; 50 70];       % J range rows [lower upper] [N*s], one gait cycle
+v0_list = [1.2, 1.4];            % fixed average speed targets [m/s], init guess 1.33 m/s
+propulsionMetric = 'impulse';    % 'impulse': J = I [N*s], init guess 31.0 N*s | 'meanForce': J = I / T [N], init guess 51.3 N
+J_bounds = [20 25; 25 30; 30 35; 35 40; 40 50];       % J range rows [lower upper], one gait cycle
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 % extra setup
@@ -58,7 +63,7 @@ armExcitationWeight = 1e6;
 regularizationWeight = 0.001;
 gateSigma = 1.0;                 % propulsion gate width sigma [N]
 gateThreshold = 5.0;             % propulsion gate center F0 [N]
-propulsionTol = 1e-2;            % J check tolerance [N*s]
+propulsionTol = 1e-2;            % J check tolerance [N*s or N]
 mtpMuscleTorque = true;         % true adds the toe muscle torque to the MTP joints
 guessPath = fullfile(repoRoot, 'inputs', 'guess_init_gait2392_stateFixed_predSim.mot');
 resultsRoot = fullfile(repoRoot, 'results');
@@ -73,14 +78,24 @@ end
 if isempty(v0_list) || any(~isfinite(v0_list) | v0_list <= 0)
     error('StateFixedPredSim:Speed', 'v0_list must hold positive speeds [m/s].');
 end
+switch propulsionMetric
+    case 'impulse'
+        metricTag = '';
+        metricUnit = 'N*s';
+    case 'meanForce'
+        metricTag = '_mpf';
+        metricUnit = 'N';
+    otherwise
+        error('StateFixedPredSim:Metric', 'propulsionMetric must be ''impulse'' or ''meanForce''.');
+end
 
 %% Cases: v0 caseSpeed(k) (outer) x J range caseJ(k) (inner)
 nJ = size(J_bounds, 1);
 nCases = numel(v0_list) * nJ;
 caseSpeed = repelem((1:numel(v0_list))', nJ);
 caseJ = repmat((1:nJ)', numel(v0_list), 1);
-fprintf('PredSim state-fixed: %d speeds x %d J ranges = %d cases (weights %s)\n', ...
-    numel(v0_list), nJ, nCases, mat2str(objectiveWeights));
+fprintf('PredSim state-fixed: %d speeds x %d J ranges = %d cases (J = %s, weights %s)\n', ...
+    numel(v0_list), nJ, nCases, propulsionMetric, mat2str(objectiveWeights));
 
 resultsRoot = char(java.io.File(resultsRoot).getCanonicalPath());
 batchTime = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
@@ -99,11 +114,14 @@ for k = 1:nCases
     row = struct('Case', k, 'SpeedTarget_mps', v0, 'PropulsionLower', bounds(1), ...
         'PropulsionUpper', bounds(2), 'ResultFolder', "", 'SolverStatus', "", 'Success', false, ...
         'NumIterations', NaN, 'Objective', NaN, 'CoT', NaN, 'StrideLength_m', NaN, 'Speed_mps', NaN, ...
+        'PropulsiveImpulse_Ns', NaN, 'MeanPropulsiveForce_N', NaN, ...
         'PropulsionActual', NaN, 'PropulsionPass', false, 'Message', "");
-    fprintf('\n===== case %d/%d: v0 %g m/s, J in %s N*s =====\n', k, nCases, v0, mat2str(bounds));
+    fprintf('\n===== case %d/%d: v0 %g m/s, J (%s) in %s %s =====\n', k, nCases, v0, ...
+        propulsionMetric, mat2str(bounds), metricUnit);
     try
-        resultDir = fullfile(resultsRoot, sprintf('%s%03d_stateFixed_predsim_%s_V%s_J%g-%g', Index, ...
-            nextResultNumber(resultsRoot, Index), batchTime, strrep(sprintf('%g', v0), '.', 'p'), bounds));
+        resultDir = fullfile(resultsRoot, sprintf('%s%03d_stateFixed_predsim_%s_V%s_J%g-%g%s', Index, ...
+            nextResultNumber(resultsRoot, Index), batchTime, strrep(sprintf('%g', v0), '.', 'p'), bounds, ...
+            metricTag));
         if isfolder(resultDir)
             error('StateFixedPredSim:Exists', 'Result folder already exists: %s', resultDir);
         end
@@ -114,11 +132,16 @@ for k = 1:nCases
         end
         [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance, objectiveWeights, ...
             armExcitationWeight, regularizationWeight, mtpMuscleTorque);
+        % One full gait cycle. predsim_case40Settings gives the Case 40
+        % half-cycle final time bounds [lower, upper] as [lower, 2*upper];
+        % PredSim uses them as is for a full cycle, so the lower one doubles.
+        S.misc.gaitmotion_type = 'FullGaitCycle';
+        S.bounds.t_final.lower = 2 * S.bounds.t_final.lower;
         S.misc.forward_velocity = v0;
         S.solver.IG_selection = guessPath;
         S.solver.IG_selection_gaitCyclePercent = 100;
-        S.WoC = struct('J_bounds', bounds, 'gateSigma', gateSigma, 'gateThreshold', gateThreshold, ...
-            'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
+        S.WoC = struct('metric', propulsionMetric, 'J_bounds', bounds, 'gateSigma', gateSigma, ...
+            'gateThreshold', gateThreshold, 'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
         S.misc.save_folder = resultDir;
         S.misc.result_filename = 'stateFixed';
         S.solver.nlpsol_options.iteration_callback = predsim_StopCallback(stopFile);
@@ -131,10 +154,16 @@ for k = 1:nCases
         predsim_runJRange(S, osimPath, fullfile(summaryDir, 'code'));
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']), ...
             gateSigma, gateThreshold);
+        if strcmp(propulsionMetric, 'meanForce')
+            row.PropulsionActual = row.MeanPropulsiveForce_N;
+        else
+            row.PropulsionActual = row.PropulsiveImpulse_Ns;
+        end
         row.PropulsionPass = row.PropulsionActual >= bounds(1) - propulsionTol && ...
             row.PropulsionActual <= bounds(2) + propulsionTol;
-        fprintf('%s, %d iterations, J_obj = %.8g, J = %.5g N*s, v = %.4g m/s\n', row.SolverStatus, ...
-            row.NumIterations, row.Objective, row.PropulsionActual, row.Speed_mps);
+        fprintf('%s, %d iterations, J_obj = %.8g, I = %.5g N*s, I/T = %.5g N, v = %.4g m/s\n', ...
+            row.SolverStatus, row.NumIterations, row.Objective, row.PropulsiveImpulse_Ns, ...
+            row.MeanPropulsiveForce_N, row.Speed_mps);
     catch err
         row.Message = string(regexprep(err.message, '\s+', ' '));
         warning('StateFixedPredSim:CaseFailed', 'Case %d/%d failed; continuing with the next case:\n%s', ...
@@ -153,8 +182,10 @@ if isfile(stopFile)
 end
 
 fprintf('\n===== PredSim state-fixed summary (%s) =====\n', summaryPath);
+fprintf('J = %s [%s]\n', propulsionMetric, metricUnit);
 disp(summary(:, {'Case', 'SpeedTarget_mps', 'Speed_mps', 'PropulsionLower', 'PropulsionUpper', ...
-    'PropulsionActual', 'PropulsionPass', 'SolverStatus', 'Success', 'NumIterations', 'Objective', 'CoT'}));
+    'PropulsionActual', 'PropulsionPass', 'PropulsiveImpulse_Ns', 'MeanPropulsiveForce_N', ...
+    'SolverStatus', 'Success', 'NumIterations', 'Objective', 'CoT'}));
 failedCases = find(strlength(summary.Message) > 0)';
 if ~isempty(failedCases)
     warning('StateFixedPredSim:CasesFailed', 'Cases stopped by an error: %s (see Message in %s)', ...

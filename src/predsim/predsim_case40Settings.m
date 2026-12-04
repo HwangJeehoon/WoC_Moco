@@ -14,7 +14,11 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
 %   hot start  inputs/IK_average_walking_HGC_mtp.mot (half gait cycle), as
 %              inputs/IK_average_walking_HGC_mtp_predsim.mot
 %   bounds     Case 40 position, velocity, acceleration and final time bounds
-%              from inputs/case40_moco_inputs.json (pelvis_tx keeps PredSim's)
+%              from inputs/case40_moco_inputs.json (pelvis_tx keeps PredSim's).
+%              The Case 40 final time bounds are for the half gait cycle;
+%              PredSim's S.bounds.t_final are for a full gait cycle and it
+%              halves only the upper one for a half gait cycle, so the upper
+%              one is doubled here. For a full gait cycle, double the lower one.
 %   threads    10, as Case 40
 % S.misc.save_folder and S.misc.result_filename are left to the caller.
     S = initializeSettings('Falisse_et_al_2022');
@@ -55,7 +59,7 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
     S.bounds.factor_IG_pelvis_ty.lower = [];
     S.bounds.factor_IG_pelvis_ty.upper = [];
     S.bounds.t_final.lower = data.finalTimeBounds(1);
-    S.bounds.t_final.upper = data.finalTimeBounds(2);
+    S.bounds.t_final.upper = 2 * data.finalTimeBounds(2);   % PredSim halves it (half gait cycle)
 end
 
 
