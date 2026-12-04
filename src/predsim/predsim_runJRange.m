@@ -11,7 +11,9 @@ function predsim_runJRange(S, osimPath, codeDir)
 % These are the impulse and mean propulsive force (Iplus / Tplus) of
 % run_stateFixed_gait2354.m. The integrals run over the simulated phase:
 % impulseScale = 1 for a full gait cycle, 2 for a half gait cycle by
-% symmetry. They use the same collocation quadrature as the PredSim cost.
+% symmetry. They use the same collocation quadrature as the PredSim cost,
+% and are accumulated in cumulative variables, one constraint row per mesh
+% interval, so that no constraint row spans the whole gait cycle.
 % R.WoC.propulsiveImpulse and R.WoC.gateTime in the result file hold I and T
 % of the solution, evaluated with that quadrature.
 % PredSim itself stays unmodified: run_pred_sim.m and OCP/OCP_formulation.m
@@ -48,16 +50,34 @@ function predsim_runJRange(S, osimPath, codeDir)
         '    coll_ineq_constr_distance{:}, coll_ineq_constr_syn,Jall,JpropAll,TpropAll] =...'
         'opti.minimize(Jall_sc);', ...
         strjoin({'opti.minimize(Jall_sc);'
-            '% WoC: gated propulsion range on the impulse or the mean propulsive force'
-            'WoC_impulse = S.WoC.impulseScale*sum(JpropAll);'
-            'WoC_gateTime = S.WoC.impulseScale*sum(TpropAll);'
+            '% WoC: gated propulsion range on the impulse or the mean propulsive force.'
+            '% Cumulative variables, z(1) = 0 and z(k+1) - z(k) = integral over mesh'
+            '% interval k, keep each constraint row within one interval; a single row'
+            '% summing all intervals, with tf in every constraint, makes the constraint'
+            '% Jacobian many times slower to evaluate. They come after all PredSim'
+            '% variables and start at the cumulative integrals of the initial guess.'
+            'WoC_nx0 = opti.nx;'
+            'WoC_init = opti.debug.value([JpropAll; TpropAll], opti.initial());'
+            'WoC_Zimp = opti.variable(1,N+1);'
+            'opti.set_initial(WoC_Zimp, [0, cumsum(WoC_init(1,:))]);'
+            'opti.subject_to(WoC_Zimp(1) == 0);'
+            'opti.subject_to(WoC_Zimp(2:end) - WoC_Zimp(1:end-1) == JpropAll);'
+            'WoC_impulse = S.WoC.impulseScale*WoC_Zimp(end);'
             'if strcmp(S.WoC.metric, ''meanForce'')'
+            '    WoC_Ztime = opti.variable(1,N+1);'
+            '    opti.set_initial(WoC_Ztime, [0, cumsum(WoC_init(2,:))]);'
+            '    opti.subject_to(WoC_Ztime(1) == 0);'
+            '    opti.subject_to(WoC_Ztime(2:end) - WoC_Ztime(1:end-1) == TpropAll);'
+            '    WoC_gateTime = S.WoC.impulseScale*WoC_Ztime(end);'
             '    opti.subject_to(WoC_impulse - S.WoC.J_bounds(1)*WoC_gateTime >= 0);'
             '    opti.subject_to(WoC_impulse - S.WoC.J_bounds(2)*WoC_gateTime <= 0);'
             'else'
             '    opti.subject_to(S.WoC.J_bounds(1) <= WoC_impulse <= S.WoC.J_bounds(2));'
             'end'
-            'f_WoC_prop = Function(''f_WoC_prop'', {opti.x}, {[WoC_impulse; WoC_gateTime]});'}, newline)
+            'f_WoC_prop = Function(''f_WoC_prop'', {opti.x}, ...'
+            '    {S.WoC.impulseScale*[sum(JpropAll); sum(TpropAll)]});'}, newline)
+        'if starti - 1 ~= length(w_opt)', ...
+        'if starti - 1 ~= WoC_nx0 % WoC: the cumulative variables follow'
         'R.time.mesh_GC = t_mesh_GC;', ...
         strjoin({'R.time.mesh_GC = t_mesh_GC;'
             '% WoC: impulse [N*s] and gate time [s] of the solution over one gait cycle'
