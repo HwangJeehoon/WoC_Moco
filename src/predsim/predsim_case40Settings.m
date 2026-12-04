@@ -10,7 +10,8 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
 %              plus the arm excitation and regularization (slack_ctrl) weights
 %   MTP        stiffness 25, damping 1.9. Passive MTP ('2022paper') as in
 %              Case 40; mtpMuscleTorque = true adds the toe muscle torque.
-%   hot start  inputs/IK_average_walking_HGC_mtp.mot (half gait cycle)
+%   hot start  inputs/IK_average_walking_HGC_mtp.mot (half gait cycle), as
+%              inputs/IK_average_walking_HGC_mtp_predsim.mot
 %   bounds     Case 40 position, velocity, acceleration and final time bounds
 %              from inputs/case40_moco_inputs.json (pelvis_tx keeps PredSim's)
 %   threads    10, as Case 40
@@ -29,7 +30,9 @@ function [S, osimPath] = predsim_case40Settings(paths, meshIntervals, tolerance,
     S.solver.tol_ipopt = -log10(tolerance);
     S.solver.constr_viol_tol_ipopt = -log10(tolerance);
     S.solver.N_threads = 10;
-    S.solver.IG_selection = fullfile(paths.repoRoot, 'inputs', 'IK_average_walking_HGC_mtp.mot');
+    % IK_average_walking_HGC_mtp.mot with the OpenSim 4 header (nRows,
+    % nColumns, inDegrees) that PredSim's read_motionFile_v40 needs.
+    S.solver.IG_selection = fullfile(paths.repoRoot, 'inputs', 'IK_average_walking_HGC_mtp_predsim.mot');
     S.solver.IG_selection_gaitCyclePercent = 50;
 
     S.weights.E = w(1);
