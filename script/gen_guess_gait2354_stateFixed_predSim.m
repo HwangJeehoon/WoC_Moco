@@ -12,6 +12,9 @@
 %   <resultsRoot>/<resultIndex><number>_case40_predsim_<batch time>_m<mesh>_t<tol>_w<met>-<act>-<acc>-<pass>/
 %     case40.mat (PredSim R and stats), case40.mot (full gait cycle kinematics)
 % If a case fails, the error goes to the summary and the next case runs.
+% To stop: delete script/delete_this_to_stop_optimization_<batch time>.txt.
+% IPOPT stops at its next iteration (SolverStatus User_Requested_Stop),
+% PredSim saves that iterate, and the remaining cases are skipped.
 % The summary is rewritten after every case:
 %   <resultsRoot>/<resultIndex>_case40_predsim_summary/<batch time>/summary.csv
 % To use a solution as the state-fixed guess, copy its case40.mot to
@@ -77,9 +80,11 @@ if isfolder(summaryDir)
 end
 mkdir(summaryDir);
 summaryPath = fullfile(summaryDir, 'summary.csv');
+stopFile = predsim_createStopFile(scriptDir, batchTime);
 C = struct('paths', paths, 'armExcitationWeight', armExcitationWeight, ...
     'regularizationWeight', regularizationWeight, 'mtpMuscleTorque', mtpMuscleTorque, ...
-    'resultsRoot', resultsRoot, 'resultIndex', resultIndex, 'batchTime', batchTime, 'nCases', nCases);
+    'resultsRoot', resultsRoot, 'resultIndex', resultIndex, 'batchTime', batchTime, 'nCases', nCases, ...
+    'stopFile', stopFile);
 
 %% Solve every case and keep the summary current
 rows = cell(nCases, 1);
@@ -88,6 +93,13 @@ for k = 1:nCases
         objectiveWeights(caseWeight(k), :));
     summary = struct2table([rows{1:k}], 'AsArray', true);
     writetable(summary, summaryPath);
+    if ~isfile(stopFile)
+        fprintf('\nThe stop file was deleted: stopped after case %d of %d.\n', k, nCases);
+        break
+    end
+end
+if isfile(stopFile)
+    delete(stopFile);
 end
 
 fprintf('\n===== PredSim Case 40 summary (%s) =====\n', summaryPath);
@@ -127,6 +139,7 @@ function row = runCase(C, k, meshIntervals, tolerance, w)
             C.armExcitationWeight, C.regularizationWeight, C.mtpMuscleTorque);
         S.misc.save_folder = resultDir;
         S.misc.result_filename = 'case40';
+        S.solver.nlpsol_options.iteration_callback = predsim_StopCallback(C.stopFile);
         mkdir(resultDir);
         row.ResultFolder = string(resultDir);
         fprintf('Model: %s\nResults: %s\n', osimPath, resultDir);

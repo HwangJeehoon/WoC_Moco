@@ -25,6 +25,9 @@
 %   <resultsRoot>/<Index>_stateFixed_predsim_summary/<batch time>/summary.csv
 % PropulsionActual is J recomputed with the trapezoidal rule on the
 % reconstructed gait cycle; PropulsionPass checks it against J_bounds within propulsionTol.
+% To stop: delete script/delete_this_to_stop_optimization_<batch time>.txt.
+% IPOPT stops at its next iteration (SolverStatus User_Requested_Stop),
+% PredSim saves that iterate, and the remaining cases are skipped.
 
 scriptDir = fileparts(mfilename('fullpath'));
 repoRoot = fileparts(scriptDir);
@@ -75,6 +78,7 @@ if isfolder(summaryDir)
 end
 mkdir(summaryDir);
 summaryPath = fullfile(summaryDir, 'summary.csv');
+stopFile = predsim_createStopFile(scriptDir, batchTime);
 
 rows = cell(nCases, 1);
 for k = 1:nCases
@@ -105,6 +109,7 @@ for k = 1:nCases
             'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
         S.misc.save_folder = resultDir;
         S.misc.result_filename = 'stateFixed';
+        S.solver.nlpsol_options.iteration_callback = predsim_StopCallback(stopFile);
         mkdir(resultDir);
         row.ResultFolder = string(resultDir);
         fprintf('Model: %s\nGuess: %s\nResults: %s\n', osimPath, guessPath, resultDir);
@@ -126,6 +131,13 @@ for k = 1:nCases
     rows{k} = row;
     summary = struct2table([rows{1:k}], 'AsArray', true);
     writetable(summary, summaryPath);
+    if ~isfile(stopFile)
+        fprintf('\nThe stop file was deleted: stopped after case %d of %d.\n', k, nCases);
+        break
+    end
+end
+if isfile(stopFile)
+    delete(stopFile);
 end
 
 fprintf('\n===== PredSim state-fixed summary (%s) =====\n', summaryPath);

@@ -7,7 +7,7 @@ subresults/
 .streamlit_cache_files/
 __pycache__/
 .venv/
-script/delete_this_to_stop_optimization__*.txt
+script/delete_this_to_stop_optimization_*.txt
 .bak
 *.md
 plugins/osimMeanPropPerVel/build/
