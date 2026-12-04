@@ -1,0 +1,4 @@
+[submodule "PredSim"]
+	path = PredSim
+	url = https://github.com/KULeuvenNeuromechanics/PredSim.git
+	ignore = untracked
