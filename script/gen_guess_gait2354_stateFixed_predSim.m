@@ -37,7 +37,7 @@ meshTolerance = [100 1e-4];
 objectiveWeights = [500 2000 50000 1000];
 armExcitationWeight = 1e6;       % Case 40 armExcitationTerm, same for every case
 regularizationWeight = 0.001;    % Case 40 controls weight, same for every case
-mtpMuscleTorque = false;         % true adds the toe muscle torque to the MTP joints (Case 40: false)
+mtpMuscleTorque = true;         % true adds the toe muscle torque to the MTP joints (Case 40: false)
 resultsRoot = fullfile(repoRoot, 'results');
 resultIndex = 'PS';              % Result folder prefix
 
