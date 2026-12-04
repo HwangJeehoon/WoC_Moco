@@ -98,7 +98,7 @@ function S = spec()
     S.passive = passive;
     S.passiveDamping = 0.1;   % [N*m*s/rad]
 
-    % Joint acceleration scale: script/compute_predictsim_accel_scales.py가 bounds.py
+    % Joint acceleration scale: script/compute_predictsim_accel_scales.py (7649cbb, 이후 삭제)가 bounds.py
     % getBoundsAcceleration과 utilities.getIK (6 Hz 4차 zero-lag Butterworth)를 reference IK
     % OpenSimModel/templates/IK/IK_average_walking_HGC_mtp.mot에 적용한 값. 좌우는 같은 bound,
     % scale = max(|ub|, |lb|) (ub/lb는 범위의 3배씩 넓힌 값). 회전 [rad/s^2], 이동 [m/s^2].
