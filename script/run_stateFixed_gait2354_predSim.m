@@ -13,7 +13,11 @@
 % The constraint is added by predsim_runJRange to copies of PredSim's
 % run_pred_sim.m and OCP_formulation.m (PredSim itself is not modified).
 % Initial guess: inputs/guess_init_gait2354_stateFixed_predSim.mot, a full
-%   gait cycle case40.mot copied from a gen_guess_gait2354_stateFixed_predSim.m result.
+%   gait cycle .mot in the OpenSim 4 header (nRows, nColumns, inDegrees) that
+%   PredSim reads; PredSim takes only the joint angles, here of the first half.
+%   It now holds the converged predictsim_mtp Case 40 (MTP muscle torque)
+%   motion.mot; the case40.mot of a gen_guess_gait2354_stateFixed_predSim.m
+%   result can replace it as is.
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
 %   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>/
 %     stateFixed.mat (PredSim R and stats), stateFixed.mot
