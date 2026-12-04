@@ -36,21 +36,32 @@ addpath(fullfile(repoRoot, 'src', 'predsim'));
 paths = predsim_setup();
 
 %% User settings
-% 4-term objective weights [metabolicRate activation jointAcceleration passiveTorque] (Case 40 values).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Result folder prefix
+Index = 'PT';                   
+
+% 4-term objective weights [metabolicRate activation jointAcceleration passiveTorque]
 objectiveWeights = [500 2000 50000 1000];
+
+% simulation setup
+meshIntervals = 100;             % mesh intervals per half gait cycle
+tolerance = 1e-4;                % IPOPT tol = constr_viol_tol
+
+% stateFixed setup
+v0_list = [1.2, 1.4];            % fixed average speed targets [m/s]
+J_bounds = [30 50; 50 70];       % J range rows [lower upper] [N*s], one gait cycle
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% extra setup
 armExcitationWeight = 1e6;
 regularizationWeight = 0.001;
-v0_list = [1.2, 1.4];            % average speed targets [m/s]
-J_bounds = [30 50; 50 70];       % J range rows [lower upper] [N*s], one gait cycle
 gateSigma = 1.0;                 % propulsion gate width sigma [N]
 gateThreshold = 5.0;             % propulsion gate center F0 [N]
 propulsionTol = 1e-2;            % J check tolerance [N*s]
-meshIntervals = 100;             % mesh intervals per half gait cycle
-tolerance = 1e-4;                % IPOPT tol = constr_viol_tol
-mtpMuscleTorque = false;         % true adds the toe muscle torque to the MTP joints
+mtpMuscleTorque = true;         % true adds the toe muscle torque to the MTP joints
 guessPath = fullfile(repoRoot, 'inputs', 'guess_init_gait2392_stateFixed_predSim.mot');
 resultsRoot = fullfile(repoRoot, 'results');
-Index = 'PT';                    % Result folder prefix
 
 if ~isfile(guessPath)
     error('StateFixedPredSim:NoGuess', ['%s is missing. Copy case40.mot from a ', ...
