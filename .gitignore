@@ -10,5 +10,6 @@ __pycache__/
 script/delete_this_to_stop_optimization_*.txt
 .bak
 *.md
+!README.md
 plugins/osimMeanPropPerVel/build/
 plugins/osimFixedEffortPropulsion/build/

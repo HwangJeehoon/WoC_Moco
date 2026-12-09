@@ -8,8 +8,7 @@ function met = moco_WoC_getResult(moco_WoC_Solution, outputDir, opts)
 %   moco_WoC_Solution : MocoTrajectory (moco_WoC_loop 결과)
 %   outputDir         : 결과를 저장할 디렉터리 경로
 %   opts              : (선택) struct
-%       .modelPath : GRF 생성에 사용할 osim 모델 경로
-%                    (default = '2D_gait_AFO.osim')
+%       .modelPath : GRF 생성에 사용할 osim 모델 경로 (필수)
 %       .prefix    : 출력 파일 이름 prefix
 %                    (default = 'moco_WoC_Solution')
 %       .gaitMode  : 'modeSym'  - 반 걸음 결과를 createPeriodicTrajectory로

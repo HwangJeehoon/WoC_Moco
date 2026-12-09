@@ -29,6 +29,16 @@ function paths = predsim_setup()
             '(or clone with git clone --recurse-submodules).'], paths.predsim);
     end
     addpath(paths.predsim, fullfile(paths.predsim, 'DefaultSettings'));
+    % PredSim looks for Visual Studio in getDefaultSettings on every run, even
+    % when the external function DLL already exists; stop here instead of in
+    % the first case of a batch.
+    try
+        findVisualStudioInstallation();
+    catch err
+        error('predsim_setup:NoVisualStudio', ['PredSim needs Visual Studio with C++ ', ...
+            '(Desktop development with C++, 2022 recommended) installed under C:\\Program Files; ', ...
+            'see README.md.\n%s'], err.message);
+    end
 
     toolboxes = {'signal', 'Signal Processing Toolbox'; 'stats', 'Statistics and Machine Learning Toolbox'};
     for i = 1:size(toolboxes, 1)
