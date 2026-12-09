@@ -12,7 +12,8 @@
 % Model and other settings: PredSim Falisse_et_al_2022 (gait2392-based,
 % 92 muscles, with MTP joints) matched to predictsim_mtp Case 40
 % (predsim_case40Settings), except that the full gait cycle doubles the
-% Case 40 half-cycle final time bounds.
+% Case 40 half-cycle final time bounds. The joint position bounds and the
+% muscle geometry fit range come from inputs/predsim_joint_ranges.csv.
 % The constraint is added by predsim_runJRange to copies of PredSim's
 % run_pred_sim.m and OCP_formulation.m (PredSim itself is not modified).
 % Initial guess: inputs/guess_init_gait2392_stateFixed_predSim.mot, a .mot
@@ -56,7 +57,7 @@ meshIntervals = 100;             % mesh intervals per full gait cycle
 tolerance = 1e-4;                % IPOPT tol
 
 % stateFixed setup
-v0_list = [1.2, 1.4];            % fixed average speed targets [m/s], init guess 1.33 m/s
+v0_list = [0.8, 1.0, 1.6];            % fixed average speed targets [m/s], init guess 1.33 m/s
 propulsionMetric = 'impulse';    % 'impulse': J = I [N*s], init guess 31.0 N*s | 'meanForce': J = I / T [N], init guess 51.3 N
 J_bounds = [20 25; 25 30; 30 35; 35 40; 40 50];       % J range rows [lower upper], one gait cycle
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -161,6 +162,7 @@ for k = 1:nCases
         predsim_syncSubjectFiles(paths, S.subject.name);
         predsim_buildExternalFunction(S, osimPath);
         predsim_runJRange(S, osimPath, fullfile(summaryDir, 'code'));
+        predsim_syncSubjectFiles(paths, S.subject.name);   % keep a new muscle geometry fit
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']), ...
             gateSigma, gateThreshold);
         if strcmp(propulsionMetric, 'meanForce')

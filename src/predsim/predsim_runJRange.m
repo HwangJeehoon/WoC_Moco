@@ -21,16 +21,15 @@ function predsim_runJRange(S, osimPath, codeDir)
 % accelerations scaled to that duration.
 % PredSim itself stays unmodified: run_pred_sim.m and OCP/OCP_formulation.m
 % are copied to codeDir with the edits below (each must match exactly once)
-% and the copies are run.
+% and the copies are run. run_pred_sim.m also gets predsim_runPredSimEdits
+% (muscle geometry fit name with predsim_fitTag).
     if ~ismember(S.WoC.metric, {'impulse', 'meanForce'})
         error('predsim_runJRange:Metric', 'S.WoC.metric must be ''impulse'' or ''meanForce''.');
     end
     predsim = S.misc.main_path;
-    runEdits = {
-        'function [varargout] = run_pred_sim(S,osim_path)', ...
-        'function [varargout] = run_pred_sim_jrange(S,osim_path)'
+    runEdits = [predsim_runPredSimEdits('run_pred_sim_jrange'); {
         '    OCP_formulation(S,model_info,f_casadi);', ...
-        '    OCP_formulation_jrange(S,model_info,f_casadi);'};
+        '    OCP_formulation_jrange(S,model_info,f_casadi);'}];
     ocpEdits = {
         'function [] = OCP_formulation(S,model_info,f_casadi)', ...
         'function [] = OCP_formulation_jrange(S,model_info,f_casadi)'
@@ -113,26 +112,11 @@ function predsim_runJRange(S, osimPath, codeDir)
     if ~isfolder(codeDir)
         mkdir(codeDir);
     end
-    writeEdited(fullfile(predsim, 'run_pred_sim.m'), fullfile(codeDir, 'run_pred_sim_jrange.m'), runEdits);
-    writeEdited(fullfile(predsim, 'OCP', 'OCP_formulation.m'), ...
+    predsim_writeEdited(fullfile(predsim, 'run_pred_sim.m'), fullfile(codeDir, 'run_pred_sim_jrange.m'), runEdits);
+    predsim_writeEdited(fullfile(predsim, 'OCP', 'OCP_formulation.m'), ...
         fullfile(codeDir, 'OCP_formulation_jrange.m'), ocpEdits);
     addpath(codeDir);
     rehash;
     org.opensim.modeling.Logger.setLevelString('off');   % as runPredSim does
     run_pred_sim_jrange(S, osimPath);
-end
-
-
-function writeEdited(source, target, edits)
-    text = strrep(fileread(source), sprintf('\r\n'), newline);
-    for i = 1:size(edits, 1)
-        if numel(strfind(text, edits{i, 1})) ~= 1
-            error('predsim_runJRange:Edit', 'Cannot apply the J range edit at "%s" in %s.', ...
-                strtrim(edits{i, 1}), source);
-        end
-        text = strrep(text, edits{i, 1}, edits{i, 2});
-    end
-    fid = fopen(target, 'w');
-    fprintf(fid, '%s', text);
-    fclose(fid);
 end

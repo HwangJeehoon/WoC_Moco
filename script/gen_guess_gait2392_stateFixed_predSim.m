@@ -1,7 +1,9 @@
 % Solve predictsim_mtp Case 40 in PredSim (MATLAB + CasADi) and keep each
 % solution as an initial guess for run_stateFixed_gait2392_predSim.m.
 % PredSim's Falisse_et_al_2022 model and settings are matched to Case 40 by
-% predsim_case40Settings (mesh, tolerance, weights, MTP, hot start, bounds).
+% predsim_case40Settings (mesh, tolerance, weights, MTP, hot start, bounds),
+% except the joint position bounds and muscle geometry fit range of
+% inputs/predsim_joint_ranges.csv.
 % PredSim still builds its own external function (opensimAD), muscle
 % geometry polynomials, hot start and NLP scaling, so the numbers are close
 % to, not identical with, the Python Case 40.
@@ -86,7 +88,7 @@ stopFile = predsim_createStopFile(scriptDir, batchTime);
 C = struct('paths', paths, 'armExcitationWeight', armExcitationWeight, ...
     'regularizationWeight', regularizationWeight, 'mtpMuscleTorque', mtpMuscleTorque, ...
     'resultsRoot', resultsRoot, 'resultIndex', resultIndex, 'batchTime', batchTime, 'nCases', nCases, ...
-    'stopFile', stopFile);
+    'stopFile', stopFile, 'codeDir', fullfile(summaryDir, 'code'));
 
 %% Solve every case and keep the summary current
 rows = cell(nCases, 1);
@@ -148,7 +150,7 @@ function row = runCase(C, k, meshIntervals, tolerance, w)
 
         predsim_syncSubjectFiles(C.paths, S.subject.name);
         predsim_buildExternalFunction(S, osimPath);
-        runPredSim(S, osimPath);
+        predsim_runPredSim(S, osimPath, C.codeDir);
         predsim_syncSubjectFiles(C.paths, S.subject.name);
         row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']));
         fprintf('%s, %d iterations, J = %.8g, CoT = %.5g J/kg/m\n', row.SolverStatus, ...
