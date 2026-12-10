@@ -13,6 +13,8 @@
 %   세 번째 그림: x = 해가 고른 J (PropulsionActual), y = metabolic CoT, 점 색 = v0 (같은 v0는
 %     같은 색, 주황 ramp). 같은 v0의 점을 J 순서로 잇고, 각 점 위에 IPOPT objective 값을 적는다.
 %     J 구간 경계를 세로 점선과 번갈아 옅은 띠(J1, J2, ...)로 표시한다.
+%   네 번째 그림: 세 번째 그림과 같은 모양으로 y = IPOPT objective (PredSim cost, 이동 거리당),
+%     각 점 위에 metabolic CoT 값을 적는다.
 % 수렴하지 않았거나 (Success = 0) J가 구간을 벗어난 (PropulsionPass = 0) case는 속이 빈 마커와
 % 점선으로 그린다 (데이터는 그린다).
 % CoT는 결과 파일에서 predsim_readResult로 다시 계산한다 (마지막 mesh 구간까지 넣은 한 보행주기;
@@ -33,7 +35,10 @@ Index = 'PS';   % run_stateFixed_gait2392_predSim의 Index (요약 폴더 <Index
 % 한 그림에 모을 실행 묶음 (요약 폴더 이름 = batch 시각). 같은 (v0, J 구간)이 두 묶음에 있으면 멈춘다.
 %   impulse, J = [20 25; 25 30; 30 35; 35 40; 40 50] N*s, v0 = 1.2, 1.4: 20261204_200838
 %   (20261204_190251은 Ctrl+C로 멈춘 v0 = 1.2, J 20-25 한 case로 200838과 겹친다)
-batches = {'20261207_165810'};
+%   v0 = 0.8 (+ 옛 fit의 1.0 세 case): 20261207_165810 | v0 = 1.0 (새 fit), 1.6: 20261209_152150
+%   combined_v0p8-1p4_20261210: 0.8 (165810), 1.0 (152150), 1.2, 1.4 (200838)을 모은 요약
+%   (출처는 그 폴더의 sources.txt; 1.0만 새 근육 geometry fit과 CSV 관절 경계로 풀었다)
+batches = {'combined_v0p8-1p4_20261210'};
 connectBy = 'v0';   % 'v0': 같은 v0의 J 점들을 회색 선으로 | 'J': 같은 J 구간의 점을 v0 순서로 J 색 선으로
 
 %% ===== 그림과 저장 =====
@@ -43,8 +48,12 @@ outDir = fullfile(plotsDir, char(datetime('now', 'Format', 'yyyyMMdd_HHmmss')));
 if exist(outDir, 'dir'), error('plot_stateFixed_predSim:Exists', '이미 있는 폴더입니다: %s', outDir); end
 mkdir(outDir);
 names = {['CoT_vs_speed_predsim_' spec.metricTag], ['apgrf_r_predsim_' spec.metricTag], ...
-    ['CoT_vs_J_predsim_' spec.metricTag]};
-figs = {plotCoTvsSpeed(data, spec, connectBy), plotApGrf(data, grf, spec), plotCoTvsJ(data, spec)};
+    ['CoT_vs_J_predsim_' spec.metricTag], ['Objective_vs_J_predsim_' spec.metricTag]};
+figs = {plotCoTvsSpeed(data, spec, connectBy), plotApGrf(data, grf, spec), ...
+    plotVsJ(data, spec, data.CoT, 'Metabolic CoT (J kg^{-1} m^{-1})', compose("%.2f", data.Objective), ...
+        'label: IPOPT objective', ['PredSim Metabolic CoT vs ' spec.jName], 'northeast'), ...
+    plotVsJ(data, spec, data.Objective, 'PredSim Objective (IPOPT)', compose("%.3f", data.CoT), ...
+        'label: Metabolic CoT (J/kg/m)', ['PredSim Objective vs ' spec.jName], 'eastoutside')};
 for i = 1:numel(figs)
     exportgraphics(figs{i}, fullfile(outDir, [names{i} '.png']), 'Resolution', 150);
     savefig(figs{i}, fullfile(outDir, [names{i} '.fig']));
@@ -226,15 +235,17 @@ function fig = plotCoTvsSpeed(data, spec, connectBy)
 end
 
 
-function fig = plotCoTvsJ(data, spec)
-% x = 해가 고른 J, y = CoT, 점 색 = v0. 같은 v0의 점을 J 순서로 v0 색 선으로 잇고,
-% 각 점 위에 IPOPT objective 값을 적는다 (같은 v0 안에서 가로로 벌린다).
+function fig = plotVsJ(data, spec, y, yLabel, labels, labelNote, titleText, legendLoc)
+% x = 해가 고른 J, y (case마다 한 값: CoT 또는 objective), 점 색 = v0. 같은 v0의 점을 J 순서로
+% v0 색 선으로 잇고, 각 점 위에 labels를 적는다 (같은 v0 안에서 가로로 벌린다). labelNote는
+% 범례 끝에 글자의 뜻으로 적고, 범례는 legendLoc (점과 글자가 없는 구석)에 둔다.
     ink = plotColors(data);
     v0_levels = unique(data.Level);
     vColor = speedColors(numel(v0_levels));
     ok = data.Ok;
 
-    fig = figure('Color', 'w', 'Position', [100 100 720 460]);
+    width = 720 + 220 * endsWith(legendLoc, 'outside');   % 축 밖 범례 자리
+    fig = figure('Color', 'w', 'Position', [100 100 width 460]);
     ax = axes(fig); hold(ax, 'on');
     styleAxes(ax, ink);
 
@@ -243,15 +254,15 @@ function fig = plotCoTvsJ(data, spec)
         rows = find(data.Level == v0_levels(v));
         [~, order] = sort(data.PropulsionActual(rows));
         rows = rows(order);
-        plot(ax, data.PropulsionActual(rows), data.CoT(rows), '-', 'Color', vColor(v, :), ...
+        plot(ax, data.PropulsionActual(rows), y(rows), '-', 'Color', vColor(v, :), ...
             'LineWidth', 2, 'HandleVisibility', 'off');
         hV(v) = plot(ax, NaN, NaN, 'o', 'MarkerSize', 10, 'LineWidth', 1.5, ...
             'MarkerEdgeColor', 'w', 'MarkerFaceColor', vColor(v, :), ...
             'DisplayName', sprintf('v_0 = %g m/s', v0_levels(v)));
-        plot(ax, data.PropulsionActual(rows(ok(rows))), data.CoT(rows(ok(rows))), 'o', 'MarkerSize', 10, ...
+        plot(ax, data.PropulsionActual(rows(ok(rows))), y(rows(ok(rows))), 'o', 'MarkerSize', 10, ...
             'LineWidth', 1.5, 'MarkerEdgeColor', 'w', 'MarkerFaceColor', vColor(v, :), ...
             'HandleVisibility', 'off');
-        plot(ax, data.PropulsionActual(rows(~ok(rows))), data.CoT(rows(~ok(rows))), 'o', 'MarkerSize', 9, ...
+        plot(ax, data.PropulsionActual(rows(~ok(rows))), y(rows(~ok(rows))), 'o', 'MarkerSize', 9, ...
             'LineWidth', 1.5, 'MarkerEdgeColor', vColor(v, :), 'MarkerFaceColor', 'w', ...
             'HandleVisibility', 'off');
     end
@@ -261,10 +272,10 @@ function fig = plotCoTvsJ(data, spec)
             'MarkerEdgeColor', ink(2, :), 'MarkerFaceColor', 'w', 'DisplayName', 'Not converged / J out of range');
     end
     hLegend(end + 1) = plot(ax, NaN, NaN, 'LineStyle', 'none', 'Marker', 'none', ...
-        'DisplayName', 'label: IPOPT objective');
+        'DisplayName', labelNote);
 
     xlabel(ax, sprintf('%s (%s)', spec.jName, spec.jUnit));
-    ylabel(ax, 'Metabolic CoT (J kg^{-1} m^{-1})');
+    ylabel(ax, yLabel);
     % x 범위는 모든 J 구간을 다 보이게 잡는다.
     ranges = unique([data.PropulsionLower, data.PropulsionUpper], 'rows');
     bounds = unique(ranges(:));
@@ -272,17 +283,17 @@ function fig = plotCoTvsJ(data, spec)
     xPad = max(0.03 * (max(x) - min(x)), 0.5);
     xlim(ax, [min(x) - xPad, max(x) + xPad]);
     xticks(ax, bounds);
-    e = data.CoT(isfinite(data.CoT));
+    e = y(isfinite(y));
     if ~isempty(e)
         ePad = max(0.15 * (max(e) - min(e)), 0.02 * max(abs(e)));
         ylim(ax, [min(e) - ePad, max(e) + ePad]);
     end
-    labelChosenJ(ax, data.PropulsionActual, data.CoT, data.Level, ...
-        compose("%.2f", data.Objective), 'x', ink);
+    % 범례를 글자보다 먼저 둔다: 축 밖 범례는 축 폭을 줄이므로, 글자 간격은 줄어든 폭으로 잡아야
+    % 겹치지 않는다 (축 안 범례는 축 위치에 붙어 있어 xlim, ylim이 바뀌어도 그대로다).
+    legend(ax, hLegend, 'Location', legendLoc, 'Box', 'off');
+    labelChosenJ(ax, data.PropulsionActual, y, data.Level, labels, 'x', ink);
     drawJRanges(ax, ranges, ink);
-    % 범례는 축과 글자가 정해진 뒤 오른쪽 위 (가장 큰 J 구간 위쪽이 보통 비어 있다)
-    legend(ax, hLegend, 'Location', 'northeast', 'Box', 'off');
-    title(ax, ['PredSim Metabolic CoT vs ' spec.jName], 'Color', ink(1, :), 'FontSize', 14);
+    title(ax, titleText, 'Color', ink(1, :), 'FontSize', 14);
 end
 
 
