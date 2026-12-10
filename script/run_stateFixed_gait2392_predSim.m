@@ -57,7 +57,7 @@ meshIntervals = 100;             % mesh intervals per full gait cycle
 tolerance = 1e-4;                % IPOPT tol
 
 % stateFixed setup
-v0_list = [0.8, 1.0, 1.6];            % fixed average speed targets [m/s], init guess 1.33 m/s
+v0_list = [1.0, 1.6];            % fixed average speed targets [m/s], init guess 1.33 m/s
 propulsionMetric = 'impulse';    % 'impulse': J = I [N*s], init guess 31.0 N*s | 'meanForce': J = I / T [N], init guess 51.3 N
 J_bounds = [20 25; 25 30; 30 35; 35 40; 40 50];       % J range rows [lower upper], one gait cycle
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
