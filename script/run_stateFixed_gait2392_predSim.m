@@ -27,7 +27,15 @@
 %   final time stride / v0, with the joint velocities scaled to match.
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
 %   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>[_mpf]/
-%     stateFixed.mat (PredSim R and stats), stateFixed.mot  (_mpf: meanForce)
+%   (_mpf: meanForce):
+%     solution.mat      PredSim's result (R, stats, setup, model_info, w_opt)
+%     solution_log.txt  PredSim's log (IPOPT output)
+%     solution.mot      time, joint positions and muscle activations (two gait cycles)
+%     GRF.mot           time and force, point and torque of each foot (same time axis)
+%     info.csv          Parameter, Value: settings, solver status and times,
+%                       objective and its terms, CoT, speed, propulsion
+%   The last three come from predsim_exportResult; info.csv is first written
+%   before the solve, so the settings stay when a case fails.
 % The summary is rewritten after every case:
 %   <resultsRoot>/<Index>_stateFixed_predsim_summary/<batch time>/summary.csv
 % PropulsiveImpulse_Ns (I) and MeanPropulsiveForce_N (I / T) are those of the
@@ -128,6 +136,11 @@ for k = 1:nCases
         'PropulsionActual', NaN, 'PropulsionPass', false, 'Message', "");
     fprintf('\n===== case %d/%d: v0 %g m/s, J (%s) in %s %s =====\n', k, nCases, v0, ...
         propulsionMetric, mat2str(bounds), metricUnit);
+    madeResultDir = false;   % only a folder this case made gets an info.csv on failure
+    S = [];
+    % Settings of this case that PredSim's S does not hold, for info.csv.
+    runParams = {'script', [mfilename '.m']; 'batch_time', batchTime; 'case', k; ...
+        'n_cases', nCases; 'propulsion_tol', propulsionTol};
     try
         resultDir = fullfile(resultsRoot, sprintf('%s%03d_stateFixed_predsim_%s_V%s_J%g-%g%s', Index, ...
             nextResultNumber(resultsRoot, Index), batchTime, strrep(sprintf('%g', v0), '.', 'p'), bounds, ...
@@ -153,18 +166,20 @@ for k = 1:nCases
         S.WoC = struct('metric', propulsionMetric, 'J_bounds', bounds, 'gateSigma', gateSigma, ...
             'gateThreshold', gateThreshold, 'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
         S.misc.save_folder = resultDir;
-        S.misc.result_filename = 'stateFixed';
+        S.misc.result_filename = 'solution';
         S.solver.nlpsol_options.iteration_callback = predsim_StopCallback(stopFile);
         mkdir(resultDir);
+        madeResultDir = true;
         row.ResultFolder = string(resultDir);
+        resultFile = fullfile(resultDir, [S.misc.result_filename '.mat']);
+        predsim_exportResult(resultFile, runParams, S);   % info.csv with the settings only
         fprintf('Model: %s\nGuess: %s\nResults: %s\n', osimPath, guessPath, resultDir);
 
         predsim_syncSubjectFiles(paths, S.subject.name);
         predsim_buildExternalFunction(S, osimPath);
         predsim_runJRange(S, osimPath, fullfile(summaryDir, 'code'));
         predsim_syncSubjectFiles(paths, S.subject.name);   % keep a new muscle geometry fit
-        row = predsim_readResult(row, fullfile(resultDir, [S.misc.result_filename '.mat']), ...
-            gateSigma, gateThreshold);
+        row = predsim_readResult(row, resultFile, gateSigma, gateThreshold);
         if strcmp(propulsionMetric, 'meanForce')
             row.PropulsionActual = row.MeanPropulsiveForce_N;
         else
@@ -175,10 +190,20 @@ for k = 1:nCases
         fprintf('%s, %d iterations, J_obj = %.8g, I = %.5g N*s, I/T = %.5g N, v = %.4g m/s\n', ...
             row.SolverStatus, row.NumIterations, row.Objective, row.PropulsiveImpulse_Ns, ...
             row.MeanPropulsiveForce_N, row.Speed_mps);
+        predsim_exportResult(resultFile, runParams, S);   % solution.mot, GRF.mot, info.csv
     catch err
         row.Message = string(regexprep(err.message, '\s+', ' '));
         warning('StateFixedPredSim:CaseFailed', 'Case %d/%d failed; continuing with the next case:\n%s', ...
             k, nCases, getReport(err, 'extended', 'hyperlinks', 'off'));
+        if madeResultDir
+            try
+                % Whatever the result file holds, with the error in info.csv.
+                predsim_exportResult(fullfile(resultDir, 'solution.mat'), runParams, S, row.Message);
+            catch exportErr
+                warning('StateFixedPredSim:ExportFailed', 'Case %d/%d: no info.csv written:\n%s', ...
+                    k, nCases, exportErr.message);
+            end
+        end
     end
     rows{k} = row;
     summary = struct2table([rows{1:k}], 'AsArray', true);
