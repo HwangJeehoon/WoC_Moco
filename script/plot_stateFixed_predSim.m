@@ -15,6 +15,13 @@
 %     J 구간 경계를 세로 점선과 번갈아 옅은 띠(J1, J2, ...)로 표시한다.
 %   네 번째 그림: 세 번째 그림과 같은 모양으로 y = IPOPT objective (PredSim cost, 이동 거리당),
 %     각 점 위에 metabolic CoT 값을 적는다.
+%   다섯 번째 그림 (v0마다 한 장, 근육 사용량, muscle_usage_by_J_*): 위는 근육군 13개의 이동 거리당
+%     대사 에너지 (Bhargava2004 Edot_gait, 양쪽 다리 + 몸통; 근육군 합 = basal을 뺀 CoT)를 J 구간별
+%     막대로, 아래는 오른쪽 다리 근육군 12개의 활성 (근육의 최대 등척성 힘 FMo로 가중한 평균)을 한
+%     보행주기 (오른발 접지 0%) 위에 J 구간별로 겹친다. 세로 점선은 case마다 오른발 이지.
+%   여섯 번째 그림 (J 구간마다 한 장, muscle_usage_by_speed_*): 다섯 번째 그림과 같은 모양으로
+%     한 J 구간의 v0끼리 비교한다 (색 = v0, 세 번째 그림과 같은 주황 ramp).
+%     두 그림의 값은 muscle_usage_predsim_<지표>_data.csv (case x 근육군)에 남긴다.
 % 수렴하지 않았거나 (Success = 0) J가 구간을 벗어난 (PropulsionPass = 0) case는 속이 빈 마커와
 % 점선으로 그린다 (데이터는 그린다).
 % CoT는 결과 파일에서 predsim_readResult로 다시 계산한다 (마지막 mesh 구간까지 넣은 한 보행주기;
@@ -22,7 +29,8 @@
 % J 지표 (impulse / meanForce)는 결과 폴더 이름의 _mpf로 구분하고, 한 그림에 섞이면 멈춘다.
 %
 % 데이터: <resultsDir>/<Index>_stateFixed_predsim_summary/<batch>/summary.csv,
-%         <resultsDir>/<ResultFolder 마지막 폴더 이름>/stateFixed.mat (R, stats)
+%         <resultsDir>/<ResultFolder 마지막 폴더 이름>/solution.mat (R, model_info;
+%         이름을 바꾸기 전의 결과는 stateFixed.mat)
 % 그림:   <plotsDir>/<시각>/ (png, fig, 그린 데이터 csv; 기존 폴더는 덮어쓰지 않는다)
 clc; clear; close all;
 thisScriptDir = fileparts(mfilename('fullpath'));
@@ -42,7 +50,7 @@ batches = {'combined_v0p8-1p4_20261210'};
 connectBy = 'v0';   % 'v0': 같은 v0의 J 점들을 회색 선으로 | 'J': 같은 J 구간의 점을 v0 순서로 J 색 선으로
 
 %% ===== 그림과 저장 =====
-[data, grf] = readRuns(resultsDir, Index, batches);
+[data, grf, mus] = readRuns(resultsDir, Index, batches);
 spec = metricSpec(data);
 outDir = fullfile(plotsDir, char(datetime('now', 'Format', 'yyyyMMdd_HHmmss')));
 if exist(outDir, 'dir'), error('plot_stateFixed_predSim:Exists', '이미 있는 폴더입니다: %s', outDir); end
@@ -54,20 +62,26 @@ figs = {plotCoTvsSpeed(data, spec, connectBy), plotApGrf(data, grf, spec), ...
         'label: IPOPT objective', ['PredSim Metabolic CoT vs ' spec.jName], 'northeast'), ...
     plotVsJ(data, spec, data.Objective, 'PredSim Objective (IPOPT)', compose("%.3f", data.CoT), ...
         'label: Metabolic CoT (J/kg/m)', ['PredSim Objective vs ' spec.jName], 'eastoutside')};
+[byJFigs, byJNames] = plotMuscleUsage(data, mus, spec, 'v0');         % v0마다 한 장 (J 구간 비교)
+[bySpeedFigs, bySpeedNames] = plotMuscleUsage(data, mus, spec, 'J');  % J 구간마다 한 장 (v0 비교)
+figs = [figs, byJFigs, bySpeedFigs];
+names = [names, byJNames, bySpeedNames];
 for i = 1:numel(figs)
     exportgraphics(figs{i}, fullfile(outDir, [names{i} '.png']), 'Resolution', 150);
     savefig(figs{i}, fullfile(outDir, [names{i} '.fig']));
 end
 writetable(data, fullfile(outDir, [names{1} '_data.csv']));
+writetable(muscleUsageTable(data, mus), fullfile(outDir, ['muscle_usage_predsim_' spec.metricTag '_data.csv']));
 fprintf('\n##### %s (%s) #####\n', strjoin(batches, ', '), spec.jName);
 disp(data(:, {'Folder', 'SpeedTarget_mps', 'PropulsionLower', 'PropulsionUpper', 'Status', ...
     'Speed_mps', 'Objective', 'CoT', 'CoT_summary', 'PropulsionActual', 'BoundHit'}));
 fprintf('저장: %s\n', outDir);
 
 
-function [data, grf] = readRuns(resultsDir, Index, batches)
+function [data, grf, mus] = readRuns(resultsDir, Index, batches)
 % 묶음들의 summary.csv를 모아 (v0, J 구간) 순으로 정렬하고, case마다 결과 파일에서 CoT를 다시
 % 계산하고 오른발 AP-GRF를 읽는다 (grf{i} = [시간, Fx], 한 보행주기를 첫 값으로 닫는다).
+% mus{i}는 근육군별 사용량 (muscleUsage). 결과 파일이 없는 case의 grf, mus는 비어 있다.
     cols = {'Case', 'SpeedTarget_mps', 'PropulsionLower', 'PropulsionUpper', 'ResultFolder', ...
         'SolverStatus', 'Success', 'NumIterations', 'Objective', 'CoT', 'StrideLength_m', 'Speed_mps', ...
         'PropulsionActual', 'PropulsionPass'};
@@ -128,8 +142,12 @@ function [data, grf] = readRuns(resultsDir, Index, batches)
     % 결과 파일: 한 보행주기 CoT와 오른발 AP-GRF
     data.CoT_summary = data.CoT;
     grf = cell(height(data), 1);
+    mus = cell(height(data), 1);
     for i = 1:height(data)
-        f = fullfile(resultsDir, data.Folder(i), 'stateFixed.mat');
+        f = fullfile(resultsDir, data.Folder(i), 'solution.mat');
+        if ~isfile(f)
+            f = fullfile(resultsDir, data.Folder(i), 'stateFixed.mat');   % 이름을 바꾸기 전의 결과
+        end
         if ~isfile(f)
             warning('plot_stateFixed_predSim:NoResult', '결과 파일이 없어 요약의 CoT를 씁니다: %s', f);
             continue;
@@ -139,8 +157,9 @@ function [data, grf] = readRuns(resultsDir, Index, batches)
         warnState = warning('off', 'all');
         restoreWarn = onCleanup(@() warning(warnState));
         row = predsim_readResult(struct(), f);
-        res = load(f, 'R');
+        res = load(f, 'R', 'model_info');
         clear restoreWarn
+        mus{i} = muscleUsage(res.R, res.model_info, f);
         data.CoT(i) = row.CoT;
         t = res.R.time.mesh_GC(:);
         Fx = res.R.ground_reaction.GRF_r(:, 1);
@@ -362,6 +381,213 @@ function fig = plotApGrf(data, grf, spec)
     xlabel(tl, 'Time (s)', 'Color', ink(2, :), 'FontSize', 13);
     ylabel(tl, 'Force (N)', 'Color', ink(2, :), 'FontSize', 13);
     title(tl, ['PredSim Right apGRF - ' spec.targetText], 'Color', ink(1, :), 'FontSize', 14);
+end
+
+
+function groups = muscleGroups()
+% 근육군: {이름, gait2392 근육 이름에서 _r/_l을 뗀 것}. 엉덩이 -> 무릎 -> 발목 -> 몸통 순.
+% 모든 근육이 정확히 한 근육군에 들어가야 한다 (muscleUsage가 확인한다).
+    groups = {
+        'Gluteus max',      {'glut_max1', 'glut_max2', 'glut_max3'}
+        'Gluteus med/min',  {'glut_med1', 'glut_med2', 'glut_med3', 'glut_min1', 'glut_min2', 'glut_min3'}
+        'Iliopsoas',        {'iliacus', 'psoas'}
+        'Adductors',        {'add_long', 'add_brev', 'add_mag1', 'add_mag2', 'add_mag3', 'pect', 'grac'}
+        'Other hip',        {'sar', 'tfl', 'quad_fem', 'gem', 'peri'}
+        'Hamstrings',       {'semimem', 'semiten', 'bifemlh', 'bifemsh'}
+        'Rectus femoris',   {'rect_fem'}
+        'Vasti',            {'vas_med', 'vas_int', 'vas_lat'}
+        'Gastrocnemius',    {'med_gas', 'lat_gas'}
+        'Soleus',           {'soleus'}
+        'Other plantarflex', {'tib_post', 'flex_dig', 'flex_hal', 'per_brev', 'per_long'}
+        'Dorsiflexors',     {'tib_ant', 'ext_dig', 'ext_hal', 'per_tert'}
+        'Trunk',            {'ercspn', 'intobl', 'extobl'}};
+end
+
+
+function u = muscleUsage(R, model_info, f)
+% 한 case의 근육군별 사용량 (근육군 순서는 muscleGroups).
+%   u.energy(g): 이동 거리당 대사 에너지 [J/kg/m], 양쪽 다리 (몸통은 양쪽)를 더한 값. Edot_gait
+%     (basal 제외)를 마지막 mesh 구간까지 한 보행주기로 적분하므로 모든 근육군의 합은 basal을
+%     뺀 CoT (predsim_readResult의 CoT - basal)와 같다.
+%   u.pct: 보행주기 [%] (R은 오른발 접지에서 시작한다), u.act(:, g): 오른쪽 근육군의 활성,
+%     근육의 최대 등척성 힘 FMo로 가중한 평균. 마지막 mesh 점은 주기성으로 첫 값과 같다.
+%   u.toeOff: 오른발 이지 [% 보행주기] (R.spatiotemp.stance_r).
+    groups = muscleGroups();
+    names = string(R.colheaders.muscles(:));
+    params = model_info.muscle_info.parameters;
+    if ~isequal(string({params.muscle_name})', names)
+        error('plot_stateFixed_predSim:MuscleOrder', 'R과 model_info의 근육 순서가 다릅니다: %s', f);
+    end
+    FMo = [params.FMo]';
+    t = R.time.mesh_GC(:);
+    E = R.metabolics.Bhargava2004.Edot_gait;   % [W], 시간 x 근육
+    a = R.muscles.a;
+    if size(E, 1) + 1 ~= numel(t) || size(a, 1) + 1 ~= numel(t)
+        error('plot_stateFixed_predSim:MuscleSize', '근육 결과가 %d행인데 보행주기 시간은 %d개입니다: %s', ...
+            size(a, 1), numel(t), f);
+    end
+    eMus = trapz(t, [E; E(1, :)]) / R.misc.body_mass / R.spatiotemp.dist_trav;   % 근육별 [J/kg/m]
+    nG = size(groups, 1);
+    u.energy = zeros(1, nG);
+    u.act = NaN(numel(t), nG);
+    used = zeros(numel(names), 1);
+    for g = 1:nG
+        base = string(groups{g, 2});
+        both = ismember(names, [base + "_r", base + "_l"]);
+        right = ismember(names, base + "_r");
+        if nnz(both) ~= 2 * numel(base)
+            error('plot_stateFixed_predSim:MuscleGroup', '%s의 근육이 모델에 다 있지 않습니다: %s', ...
+                groups{g, 1}, f);
+        end
+        used = used + both;
+        u.energy(g) = sum(eMus(both));
+        ar = a(:, right) * FMo(right) / sum(FMo(right));
+        u.act(:, g) = [ar; ar(1)];
+    end
+    if any(used ~= 1)
+        error('plot_stateFixed_predSim:MuscleGroup', '근육군에 없거나 두 번 들어간 근육: %s (%s)', ...
+            strjoin(names(used ~= 1), ', '), f);
+    end
+    u.pct = 100 * (t - t(1)) / (t(end) - t(1));
+    u.toeOff = R.spatiotemp.stance_r;
+end
+
+
+function [figs, names] = plotMuscleUsage(data, mus, spec, by)
+% 근육 사용량 그림 묶음. by = 'v0': v0마다 한 장, J 구간끼리 비교 (색 = J 구간, 파랑 ramp) |
+% by = 'J': J 구간마다 한 장, v0끼리 비교 (색 = v0, 주황 ramp). 한 장의 모양은 drawMuscleUsage.
+    [~, jColor, J_levels] = plotColors(data);
+    v0_levels = unique(data.Level);
+    vColor = speedColors(numel(v0_levels));
+    has = ~cellfun(@isempty, mus);
+    figs = {}; names = {};
+    switch by
+        case 'v0'
+            for v = 1:numel(v0_levels)
+                rows = find(data.Level == v0_levels(v) & has)';
+                if isempty(rows), continue; end
+                colors = jColor(arrayfun(@(r) find(J_levels == data.J(r)), rows), :);
+                labels = arrayfun(@(r) sprintf('J%d %s %s \\rightarrow %.1f %s - CoT %.3f J/kg/m%s', ...
+                    find(J_levels == data.J(r)), data.JText(r), spec.jUnit, data.PropulsionActual(r), ...
+                    spec.jUnit, data.CoT(r), statusNote(data, r)), rows, 'UniformOutput', false);
+                figs{end + 1} = drawMuscleUsage(data, mus, rows, colors, labels, ...
+                    sprintf('PredSim muscle usage - v_0 = %g m/s, %s', v0_levels(v), spec.targetText)); %#ok<AGROW>
+                names{end + 1} = sprintf('muscle_usage_by_J_predsim_%s_v%s', spec.metricTag, ...
+                    strrep(sprintf('%g', v0_levels(v)), '.', 'p')); %#ok<AGROW>
+            end
+        case 'J'
+            for j = 1:numel(J_levels)
+                rows = find(data.J == J_levels(j) & has)';
+                if isempty(rows), continue; end
+                colors = vColor(arrayfun(@(r) find(v0_levels == data.Level(r)), rows), :);
+                labels = arrayfun(@(r) sprintf('v_0 = %g m/s \\rightarrow %.1f %s - CoT %.3f J/kg/m%s', ...
+                    data.Level(r), data.PropulsionActual(r), spec.jUnit, data.CoT(r), statusNote(data, r)), ...
+                    rows, 'UniformOutput', false);
+                figs{end + 1} = drawMuscleUsage(data, mus, rows, colors, labels, ...
+                    sprintf('PredSim muscle usage - J%d %s %s, %s', j, data.JText(rows(1)), spec.jUnit, ...
+                    spec.targetText)); %#ok<AGROW>
+                names{end + 1} = sprintf('muscle_usage_by_speed_predsim_%s_J%g-%g', spec.metricTag, ...
+                    data.PropulsionLower(rows(1)), data.PropulsionUpper(rows(1))); %#ok<AGROW>
+            end
+        otherwise
+            error('plot_stateFixed_predSim:UsageBy', 'by는 ''v0'' 또는 ''J''입니다: %s', by);
+    end
+end
+
+
+function note = statusNote(data, r)
+% 범례 끝에 붙이는 상태 (수렴하지 않았거나 J가 구간 밖일 때만).
+    note = '';
+    if ~data.Ok(r), note = sprintf(' (%s)', data.Status(r)); end
+end
+
+
+function fig = drawMuscleUsage(data, mus, rows, colors, labels, titleText)
+% case rows (colors(k, :), 범례 labels{k})를 한 장에 비교한다.
+% 위: 근육군별 이동 거리당 대사 에너지 막대 (양쪽 다리 + 몸통, 근육군 합 = basal을 뺀 CoT).
+% 아래: 오른쪽 다리 근육군 12개 (몸통 제외)의 활성을 보행주기 [%] 위에 겹치고, case마다 오른발
+% 이지를 같은 색 세로 점선으로 둔다. 수렴하지 않았거나 J가 구간 밖인 case는 속이 빈 막대와 점선.
+    ink = plotColors(data);
+    groups = muscleGroups();
+    nG = size(groups, 1);
+    legGroups = find(~strcmp(groups(:, 1), 'Trunk'))';
+    fig = figure('Color', 'w', 'Position', [50 50 1500 1150]);
+    tl = tiledlayout(fig, 4, 4, 'TileSpacing', 'compact', 'Padding', 'compact');
+
+    % 대사 에너지 막대 (근육군 x case)
+    axB = nexttile(tl, [1 4]); hold(axB, 'on');
+    styleAxes(axB, ink);
+    E = cell2mat(cellfun(@(u) u.energy(:), mus(rows)', 'UniformOutput', false));
+    hb = bar(axB, 1:nG, E, 'grouped', 'BarWidth', 0.85);
+    for k = 1:numel(rows)
+        if data.Ok(rows(k))
+            set(hb(k), 'FaceColor', colors(k, :), 'EdgeColor', 'none');
+        else
+            set(hb(k), 'FaceColor', 'w', 'EdgeColor', colors(k, :), 'LineWidth', 1.2);
+        end
+        hb(k).DisplayName = labels{k};
+    end
+    xticks(axB, 1:nG);
+    xticklabels(axB, groups(:, 1));
+    axB.XTickLabelRotation = 20;
+    axB.XGrid = 'off';
+    xlim(axB, [0.4, nG + 0.6]);
+    ylabel(axB, 'Energy (J kg^{-1} m^{-1})');
+    title(axB, 'Muscle metabolic energy per metre (both legs + trunk; sum = CoT - basal)', ...
+        'Color', ink(1, :), 'FontWeight', 'normal');
+
+    % 오른쪽 다리 근육군 활성
+    for gi = 1:numel(legGroups)
+        g = legGroups(gi);
+        ax = nexttile(tl); hold(ax, 'on');
+        styleAxes(ax, ink);
+        top = 0;
+        for k = 1:numel(rows)
+            u = mus{rows(k)};
+            style = '-';
+            if ~data.Ok(rows(k)), style = '--'; end
+            plot(ax, u.pct, u.act(:, g), style, 'Color', colors(k, :), 'LineWidth', 1.5, ...
+                'HandleVisibility', 'off');
+            xline(ax, u.toeOff, ':', 'Color', colors(k, :), 'LineWidth', 1, 'HandleVisibility', 'off');
+            top = max(top, max(u.act(:, g)));
+        end
+        xlim(ax, [0 100]);
+        xticks(ax, 0:20:100);
+        ylim(ax, [0, max(0.1, ceil(10.5 * top) / 10)]);   % 0.1 단위, 위에 5% 이상 여유
+        title(ax, groups{g, 1}, 'Color', ink(1, :), 'FontWeight', 'normal', 'FontSize', 10);
+        if gi > numel(legGroups) - 4
+            xlabel(ax, 'Gait cycle (%)');
+        else
+            xticklabels(ax, {});
+        end
+        if mod(gi, 4) == 1, ylabel(ax, 'Activation (right)'); end
+    end
+    lgd = legend(axB, hb, 'Box', 'off', 'FontSize', 9);
+    lgd.Layout.Tile = 'east';
+    title(tl, titleText, 'Color', ink(1, :), 'FontSize', 14);
+    toeOff = cellfun(@(u) u.toeOff, mus(rows));
+    subtitle(tl, sprintf(['activation: FMo-weighted mean of the right-leg muscles; ', ...
+        'dotted lines: right toe-off (%.0f-%.0f%%)'], min(toeOff), max(toeOff)), ...
+        'Color', ink(2, :), 'FontSize', 10);
+end
+
+
+function usage = muscleUsageTable(data, mus)
+% 근육 사용량 그림의 값: case x 근육군 한 행 (대사 에너지, 오른쪽 활성의 보행주기 평균과 최대).
+    groups = muscleGroups();
+    n = size(groups, 1);
+    parts = cell(height(data), 1);
+    for r = find(~cellfun(@isempty, mus))'
+        u = mus{r};
+        parts{r} = table(repmat(data.Folder(r), n, 1), repmat(data.Level(r), n, 1), ...
+            repmat(data.PropulsionLower(r), n, 1), repmat(data.PropulsionUpper(r), n, 1), ...
+            repmat(data.PropulsionActual(r), n, 1), repmat(data.CoT(r), n, 1), string(groups(:, 1)), ...
+            u.energy(:), (trapz(u.pct, u.act) / 100)', max(u.act, [], 1)', ...
+            'VariableNames', {'Folder', 'SpeedTarget_mps', 'PropulsionLower', 'PropulsionUpper', ...
+            'PropulsionActual', 'CoT', 'MuscleGroup', 'Energy_JperKgM', 'MeanActivationRight', ...
+            'PeakActivationRight'});
+    end
+    usage = vertcat(parts{:});
 end
 
 
