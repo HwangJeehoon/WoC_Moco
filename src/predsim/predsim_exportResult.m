@@ -2,12 +2,18 @@ function predsim_exportResult(resultFile, runParams, S, message)
 % Write the result files of a PredSim run into the folder of its result file
 % (<folder>/<name>.mat, PredSim's S.misc.save_folder and result_filename):
 %   solution.mot  time, joint positions (deg; m for the pelvis translations)
-%                 and muscle activations of two gait cycles, the second one
-%                 moved forward by the stride length: what PredSim writes to
-%                 <name>.mot (PostProcess_write_motion_file), without its
-%                 padding of the labels and numbers to 20 characters and its
-%                 tab at the end of every line, so other tools read the labels
-%                 as they are and find no empty last column.
+%                 and muscle activations of one gait cycle (the columns of
+%                 PredSim's <name>.mot, PostProcess_write_motion_file, which
+%                 holds two cycles). Its rows are the mesh points from 0 to
+%                 100% of the cycle (R.time.mesh_GC): R holds the cycle
+%                 without the last one, so the last row is the first one with
+%                 pelvis_tx moved forward by the stride length. Tab-separated
+%                 without PredSim's padding of the labels and numbers to 20
+%                 characters and its tab at the end of every line, so other
+%                 tools read the labels as they are and find no empty last
+%                 column. As a PredSim initial guess, set
+%                 S.solver.IG_selection_gaitCyclePercent = 101 so that PredSim
+%                 leaves out the last row, as it expects.
 %   GRF.mot       time and, for each foot, force, point (centre of pressure)
 %                 and torque in ground on the time axis of solution.mot, with
 %                 the labels and column order of Moco's GRF tables
@@ -17,8 +23,8 @@ function predsim_exportResult(resultFile, runParams, S, message)
 %                 torque here is the moment about the point, GRM - COP x GRF,
 %                 so force, point and torque give the same load in every frame
 %                 (only the vertical torque is left where the COP is set). In
-%                 the second cycle the point moves forward by the stride
-%                 length, as pelvis_tx does in solution.mot.
+%                 the last row the point moves forward by the stride length,
+%                 as pelvis_tx does in solution.mot.
 %   info.csv      Parameter, Value (WoC_moco_saveParameters, as Moco's
 %                 *_parameters.csv): the run (result folder, runParams), its
 %                 settings, then the solver (status, iterations, times), the
@@ -86,9 +92,9 @@ function predsim_exportResult(resultFile, runParams, S, message)
         if isfield(res, 'stats')
             params = [params; gaitRows(resultFile, res.R, runParams)];
         end
-        [t, cycle2] = twoCycleTime(res.R);
-        writeSolutionMot(fullfile(folder, 'solution.mot'), res.R, res.model_info, t, cycle2);
-        writeGrfMot(fullfile(folder, 'GRF.mot'), res.R, t, cycle2);
+        t = cycleTime(res.R);
+        writeSolutionMot(fullfile(folder, 'solution.mot'), res.R, res.model_info, t);
+        writeGrfMot(fullfile(folder, 'GRF.mot'), res.R, t);
     end
     infoPath = fullfile(folder, 'info.csv');
     checkPathLength(infoPath);
@@ -262,34 +268,32 @@ function rows = gaitRows(resultFile, R, runParams)
 end
 
 
-function [t, cycle2] = twoCycleTime(R)
-% Time of two gait cycles as PostProcess_write_motion_file builds it; R holds
-% the cycle without its last mesh point, which equals the first.
-    tGC = R.time.mesh_GC(:);
-    t = [tGC(1:end-1); tGC(1:end-1) + tGC(end)];
-    cycle2 = numel(tGC) - 1 + (1:numel(tGC) - 1)';
-    if numel(t) ~= 2 * size(R.kinematics.Qs, 1)
+function t = cycleTime(R)
+% Mesh times of one gait cycle, 0 to 100%. R holds the cycle without the last
+% one, which is the first mesh point a stride further on (periodicity).
+    t = R.time.mesh_GC(:);
+    if numel(t) ~= size(R.kinematics.Qs, 1) + 1
         error('predsim_exportResult:Size', 'R has %d rows but the gait cycle has %d times.', ...
-            size(R.kinematics.Qs, 1), numel(tGC));
+            size(R.kinematics.Qs, 1), numel(t));
     end
 end
 
 
-function writeSolutionMot(path, R, model_info, t, cycle2)
-    q = [R.kinematics.Qs; R.kinematics.Qs];
+function writeSolutionMot(path, R, model_info, t)
+    q = R.kinematics.Qs([1:end, 1], :);
     iForward = model_info.ExtFunIO.jointi.base_forward;
-    q(cycle2, iForward) = q(cycle2, iForward) + R.spatiotemp.dist_trav;
+    q(end, iForward) = q(end, iForward) + R.spatiotemp.dist_trav;
     labels = [{'time'}, model_info.ExtFunIO.coord_names.all(:)', ...
         strcat(model_info.muscle_info.muscle_names(:)', '/activation')];
-    writeMot(path, labels, [t, q, [R.muscles.a; R.muscles.a]], 'yes');
+    writeMot(path, labels, [t, q, R.muscles.a([1:end, 1], :)], 'yes');
 end
 
 
-function writeGrfMot(path, R, t, cycle2)
+function writeGrfMot(path, R, t)
     g = R.ground_reaction;
     shift = [R.spatiotemp.dist_trav, 0, 0];
-    [Fr, Pr, Tr] = footLoad(g.GRF_r, g.COP_r, g.GRM_r, shift, cycle2);
-    [Fl, Pl, Tl] = footLoad(g.GRF_l, g.COP_l, g.GRM_l, shift, cycle2);
+    [Fr, Pr, Tr] = footLoad(g.GRF_r, g.COP_r, g.GRM_r, shift);
+    [Fl, Pl, Tl] = footLoad(g.GRF_l, g.COP_l, g.GRM_l, shift);
     xyz = {'x', 'y', 'z'};
     labels = [{'time'}, ...
         strcat('ground_force_r_v', xyz), strcat('ground_force_r_p', xyz), ...
@@ -299,13 +303,14 @@ function writeGrfMot(path, R, t, cycle2)
 end
 
 
-function [F, P, T] = footLoad(force, cop, moment, shift, cycle2)
-% Force, point and the torque about the point for two gait cycles.
+function [F, P, T] = footLoad(force, cop, moment, shift)
+% Force, point and the torque about the point, with the first row repeated a
+% stride further on to close the cycle.
     torque = moment - cross(cop, force, 2);
-    F = [force; force];
-    P = [cop; cop];
-    P(cycle2, :) = P(cycle2, :) + shift;
-    T = [torque; torque];
+    F = force([1:end, 1], :);
+    P = cop([1:end, 1], :);
+    P(end, :) = P(end, :) + shift;
+    T = torque([1:end, 1], :);
 end
 
 

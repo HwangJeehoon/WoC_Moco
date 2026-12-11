@@ -30,7 +30,8 @@
 %   (_mpf: meanForce):
 %     solution.mat      PredSim's result (R, stats, setup, model_info, w_opt)
 %     solution_log.txt  PredSim's log (IPOPT output)
-%     solution.mot      time, joint positions and muscle activations (two gait cycles)
+%     solution.mot      time, joint positions and muscle activations of one gait
+%                       cycle, 0 to 100% (as an initial guess: guessCyclePercent = 101)
 %     GRF.mot           time and force, point and torque of each foot (same time axis)
 %     info.csv          Parameter, Value: settings, solver status and times,
 %                       objective and its terms, CoT, speed, propulsion
