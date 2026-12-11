@@ -3,7 +3,8 @@
 % Write solution.mot, GRF.mot and info.csv (predsim_exportResult) into the
 % result folders of run_stateFixed_gait2392_predSim that predate them: every
 % <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_... folder with
-% a result file (solution.mat, or stateFixed.mat before the rename).
+% a result file (solution_full.mat; solution.mat or stateFixed.mat in older
+% folders).
 % Skipped: folders that already have info.csv (unless overwrite is true) and
 % folders whose result file holds no R (a case still running, or one stopped
 % before PredSim's post-processing). Files already there, such as
@@ -36,14 +37,13 @@ skipped = {};
 failed = {};
 for i = 1:numel(d)
     folder = fullfile(resultsRoot, d(i).name);
-    resultFile = fullfile(folder, 'solution.mat');
-    if ~isfile(resultFile)
-        resultFile = fullfile(folder, 'stateFixed.mat');
-    end
-    if ~isfile(resultFile)
+    resultFile = fullfile(folder, {'solution_full.mat', 'solution.mat', 'stateFixed.mat'});
+    resultFile = resultFile(isfile(resultFile));
+    if isempty(resultFile)
         skipped{end + 1} = sprintf('%s: no result file', d(i).name); %#ok<SAGROW>
         continue
     end
+    resultFile = resultFile{1};
     if isfile(fullfile(folder, 'info.csv')) && ~overwrite
         skipped{end + 1} = sprintf('%s: info.csv exists', d(i).name); %#ok<SAGROW>
         continue

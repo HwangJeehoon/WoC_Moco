@@ -29,8 +29,8 @@
 % J 지표 (impulse / meanForce)는 결과 폴더 이름의 _mpf로 구분하고, 한 그림에 섞이면 멈춘다.
 %
 % 데이터: <resultsDir>/<Index>_stateFixed_predsim_summary/<batch>/summary.csv,
-%         <resultsDir>/<ResultFolder 마지막 폴더 이름>/solution.mat (R, model_info;
-%         이름을 바꾸기 전의 결과는 stateFixed.mat)
+%         <resultsDir>/<ResultFolder 마지막 폴더 이름>/solution_full.mat (R, model_info;
+%         이전 결과는 solution.mat 또는 stateFixed.mat)
 % 그림:   <plotsDir>/<시각>/ (png, fig, 그린 데이터 csv; 기존 폴더는 덮어쓰지 않는다)
 clc; clear; close all;
 thisScriptDir = fileparts(mfilename('fullpath'));
@@ -144,14 +144,14 @@ function [data, grf, mus] = readRuns(resultsDir, Index, batches)
     grf = cell(height(data), 1);
     mus = cell(height(data), 1);
     for i = 1:height(data)
-        f = fullfile(resultsDir, data.Folder(i), 'solution.mat');
-        if ~isfile(f)
-            f = fullfile(resultsDir, data.Folder(i), 'stateFixed.mat');   % 이름을 바꾸기 전의 결과
-        end
-        if ~isfile(f)
-            warning('plot_stateFixed_predSim:NoResult', '결과 파일이 없어 요약의 CoT를 씁니다: %s', f);
+        f = fullfile(resultsDir, data.Folder(i), {'solution_full.mat', 'solution.mat', 'stateFixed.mat'});
+        f = f(isfile(f));   % solution.mat, stateFixed.mat: 이름을 바꾸기 전의 결과
+        if isempty(f)
+            warning('plot_stateFixed_predSim:NoResult', '결과 파일이 없어 요약의 CoT를 씁니다: %s', ...
+                fullfile(resultsDir, data.Folder(i)));
             continue;
         end
+        f = f{1};
         % R.S에 저장된 IPOPT 멈춤 callback (casadi.Callback)은 CasADi 없이 불러오면 경고를
         % 내므로 (ID 없음) 불러오는 동안만 경고를 끈다. 그림에는 쓰지 않는다.
         warnState = warning('off', 'all');

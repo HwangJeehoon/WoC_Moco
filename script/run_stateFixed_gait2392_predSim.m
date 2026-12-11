@@ -28,15 +28,17 @@
 % Cases: every v0 with every J_bounds row (v0 in the outer loop). Each case saves to
 %   <resultsRoot>/<Index><number>_stateFixed_predsim_<batch time>_V<v0>_J<lower>-<upper>[_mpf]/
 %   (_mpf: meanForce):
-%     solution.mat      PredSim's result (R, stats, setup, model_info, w_opt)
-%     solution_log.txt  PredSim's log (IPOPT output)
-%     solution.mot      time, joint positions and muscle activations of one gait
-%                       cycle, 0 to 100% (as an initial guess: guessCyclePercent = 101)
-%     GRF.mot           time and force, point and torque of each foot (same time axis)
-%     info.csv          Parameter, Value: settings, solver status and times,
-%                       objective and its terms, CoT, speed, propulsion
+%     solution_full.mat      PredSim's result (R, stats, setup, model_info, w_opt)
+%     solution_full_log.txt  PredSim's log (IPOPT output)
+%     solution.mot           time, joint positions and muscle activations of one gait
+%                            cycle, 0 to 100% (as an initial guess: guessCyclePercent = 101)
+%     GRF.mot                time and force, point and torque of each foot (same time axis)
+%     info.csv               Parameter, Value: settings, solver status and times,
+%                            objective and its terms, CoT, speed, propulsion
 %   The last three come from predsim_exportResult; info.csv is first written
-%   before the solve, so the settings stay when a case fails.
+%   before the solve, so the settings stay when a case fails. PredSim's own
+%   solution_full.mot (two gait cycles, the columns of solution.mot) is
+%   deleted once solution.mot is written.
 % The summary is rewritten after every case:
 %   <resultsRoot>/<Index>_stateFixed_predsim_summary/<batch time>/summary.csv
 % PropulsiveImpulse_Ns (I) and MeanPropulsiveForce_N (I / T) are those of the
@@ -167,7 +169,7 @@ for k = 1:nCases
         S.WoC = struct('metric', propulsionMetric, 'J_bounds', bounds, 'gateSigma', gateSigma, ...
             'gateThreshold', gateThreshold, 'impulseScale', 1 + strcmp(S.misc.gaitmotion_type, 'HalfGaitCycle'));
         S.misc.save_folder = resultDir;
-        S.misc.result_filename = 'solution';
+        S.misc.result_filename = 'solution_full';
         S.solver.nlpsol_options.iteration_callback = predsim_StopCallback(stopFile);
         mkdir(resultDir);
         madeResultDir = true;
@@ -192,6 +194,10 @@ for k = 1:nCases
             row.SolverStatus, row.NumIterations, row.Objective, row.PropulsiveImpulse_Ns, ...
             row.MeanPropulsiveForce_N, row.Speed_mps);
         predsim_exportResult(resultFile, runParams, S);   % solution.mot, GRF.mot, info.csv
+        predsimMot = fullfile(resultDir, [S.misc.result_filename '.mot']);
+        if isfile(predsimMot)
+            delete(predsimMot);   % two cycles of what solution.mot holds
+        end
     catch err
         row.Message = string(regexprep(err.message, '\s+', ' '));
         warning('StateFixedPredSim:CaseFailed', 'Case %d/%d failed; continuing with the next case:\n%s', ...
@@ -199,7 +205,7 @@ for k = 1:nCases
         if madeResultDir
             try
                 % Whatever the result file holds, with the error in info.csv.
-                predsim_exportResult(fullfile(resultDir, 'solution.mat'), runParams, S, row.Message);
+                predsim_exportResult(resultFile, runParams, S, row.Message);
             catch exportErr
                 warning('StateFixedPredSim:ExportFailed', 'Case %d/%d: no info.csv written:\n%s', ...
                     k, nCases, exportErr.message);
